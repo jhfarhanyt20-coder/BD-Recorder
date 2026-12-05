@@ -10,7 +10,7 @@
 
 class GpuConvert {
 public:
-    static const int kMaxSlots = 8;
+    static const int kMaxSlots = 16;
     HRESULT Init(ID3D11Device *dev, int inW, int inH, int outW, int outH, int fps, int slots, bool cursor);
     /* Converts src (content size w x h) into a free slot; returns the slot (1 reference) or -1. */
     int Convert(ID3D11Texture2D *src, int w, int h);

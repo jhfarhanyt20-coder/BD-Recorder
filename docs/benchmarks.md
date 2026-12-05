@@ -43,6 +43,29 @@ is the measurement's own resolution. Target was ±40 ms: met.
 | App size | BDRecorder.exe ~500 KB, BD-Recorder-Setup.exe ~690 KB |
 | Idle in the tray, not recording (20 s) | 0.000 % CPU, 15.8 MB RAM |
 
+## Free Fire in BlueStacks (MSI App Player), 0.0.2 → 0.0.3
+
+The user's own 4 min 24 s recording with 0.0.2 showed short hitches in GPU-heavy moments:
+59.45 FPS in the file, 66 timestamp gaps (~145 frames), 136 dropped, 87 late ticks, largest gap 133 ms.
+Stage timings measured in game: grabbing the screen up to 39 ms and handing a frame to the encoder up to 28 ms,
+both on the thread that keeps the clock.
+
+0.0.3 fix: three video threads (capture / clock / encoder feeder), Desktop Duplication never waits inside
+`AcquireNextFrame` (that holds the shared D3D11 lock and stalled the encoder), missed ticks are filled with the
+last image, deeper buffers (encoder queue 48, 12 GPU images).
+
+| 60 s while playing (GPU 3D 42–59 %) | 0.0.2 engine | 0.0.3 engine |
+|---|---|---|
+| FPS in the file | 59.45 (user's 4 min file) | **60.00** |
+| Timestamp gaps | 66 | **0** |
+| Dropped / late ticks | 136 / 87 | **0 / 0** |
+| Clock wake worst | – | 2.3 ms |
+| Encoder hand-off worst | 27.7 ms | **2.5 ms** |
+| BD Recorder CPU | 0.3–2.4 % | 2.3 % |
+
+The one-second capture loss in the user's file came from a Windows admin prompt (UAC secure desktop), which no
+program may record; the recorder continued by itself.
+
 ## Still to measure (needs the game)
 
 - BlueStacks + Free Fire: 5 min without recording vs 5 min recording – average FPS, 1 % lows, BD Recorder CPU %.

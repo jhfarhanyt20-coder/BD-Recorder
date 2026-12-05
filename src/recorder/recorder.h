@@ -3,9 +3,13 @@
  *     -> GPU scale + NV12 (+ pointer) -> hardware H.264 -----\
  *   system sound (loopback) + mic -> mix -> AAC -------------+-> packets
  *   packets -> Instant Replay ring (RAM) and/or the open MP4 file (no re-encode)
- * The capture thread runs under MMCSS "Capture" and wakes on a waitable timer
- * at the target FPS; when the screen did not change it re-sends the last
- * frame. Audio and video use the same QPC clock, so they stay in sync. */
+ * Three video threads, so a busy GPU never breaks the timing:
+ *   capture: sleeps until the screen changes, converts on the GPU, publishes
+ *            the newest image (may be slowed by the game's GPU load)
+ *   clock:   MMCSS "Capture", waitable timer at the target FPS, sends the newest
+ *            image each tick (the last one again if nothing changed); never waits
+ *   feeder:  (inside HwEncoder) hands frames to the hardware encoder
+ * Audio and video use the same QPC clock, so they stay in sync. */
 #pragma once
 #include "../common/common.h"
 #include "../settings/settings.h"
@@ -43,6 +47,9 @@ struct RecStats {
     unsigned long long replayBytes;
     bool audio;                 /* an audio stream exists */
     bool sourceLost;            /* captured window closed / capture unavailable */
+    /* where the capture thread spends its time (ms): worst case and how often > 8 ms */
+    double maxWakeMs, maxNextMs, maxConvMs, maxSubmitMs;
+    LONG64 slowWake, slowNext, slowConv, slowSubmit;
 };
 
 class Recorder {
@@ -67,8 +74,13 @@ public:
 
 private:
     static DWORD WINAPI VideoMain(void *p);
+    static DWORD WINAPI GrabMain(void *p);
+    void PaceLoop();
+    void Publish(int slot);
+    int TakeLatest(bool *fresh);
     static DWORD WINAPI AudioMain(void *p);
     void CaptureLoop();
+    void Measure(double *maxMs, LONG64 *slow, double ms);
     void AudioLoop();
     IMFSample *MakeSample(int slot, LONGLONG time, LONGLONG dur);
     static void OnVideoPacket(void *ctx, IMFSample *s);
@@ -112,7 +124,10 @@ private:
     bool audioOn_ = false;
     SlotToken tokens_[GpuConvert::kMaxSlots];
     SlotFree slotFree_;
-    HANDLE vthread_ = nullptr, athread_ = nullptr, stop_ = nullptr;
+    HANDLE vthread_ = nullptr, gthread_ = nullptr, athread_ = nullptr, stop_ = nullptr;
+    SRWLOCK latestLock_ = SRWLOCK_INIT;
+    int latest_ = -1;          /* newest converted image (slot), handed from capture to clock */
+    bool latestFresh_ = false;
     LARGE_INTEGER qpcStart_ = {}, qpcFreq_ = {};
     int fps_ = 60;
     volatile LONG failed_ = 0, sourceLost_ = 0;

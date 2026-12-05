@@ -2,7 +2,9 @@
  * NVENC, AMD AMF). Takes NV12 D3D11 textures (IMFDXGIDeviceManager, no CPU
  * readback) and hands out encoded H.264 samples through a callback.
  * Event driven: METransformNeedInput / METransformHaveOutput arrive on a Media
- * Foundation work-queue thread, so nothing here polls or spins. */
+ * Foundation work-queue thread, so nothing here polls or spins. Submit() only
+ * queues: a feeder thread hands frames to the encoder, so the caller never
+ * waits for the GPU. */
 #pragma once
 #include "../common/common.h"
 #include "../settings/settings.h"
@@ -43,15 +45,19 @@ public:
     STDMETHODIMP Invoke(IMFAsyncResult *res) override;
 
 private:
-    void FeedLocked();
+    static DWORD WINAPI FeederMain(void *p);
+    void FeederLoop();
     void PullOutput();
     void ApplyCodecSettings(const EncoderParams &p);
 
-    static const int kQueue = 16;
+    static const int kQueue = 48;   /* deep enough to ride out ~0.8 s of a GPU-heavy moment */
     ComPtr<IMFActivate> act_;
     ComPtr<IMFTransform> mft_;
     ComPtr<IMFMediaEventGenerator> gen_;
-    SRWLOCK lock_ = SRWLOCK_INIT;
+    SRWLOCK lock_ = SRWLOCK_INIT;      /* input queue + need_ (held for microseconds only) */
+    SRWLOCK mftLock_ = SRWLOCK_INIT;   /* calls into the MFT (may block while the GPU is busy) */
+    HANDLE work_ = nullptr, feeder_ = nullptr;
+    volatile LONG feederStop_ = 0;
     IMFSample *q_[kQueue] = {};
     int qHead_ = 0, qCount_ = 0, need_ = 0;
     DWORD inId_ = 0, outId_ = 0;

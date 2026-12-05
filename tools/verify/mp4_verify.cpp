@@ -195,7 +195,14 @@ int wmain(int argc, wchar_t **argv) {
     if (argc < 2) { printf("usage: mp4_verify file.mp4 [frame.bmp] [--sync]\n"); return 2; }
     bool sync = false;
     const wchar_t *bmp = nullptr;
-    for (int i = 2; i < argc; i++) { if (!wcscmp(argv[i], L"--sync")) sync = true; else bmp = argv[i]; }
+    bool gapList = false;
+    double atSec = -1;
+    for (int i = 2; i < argc; i++) {
+        if (!wcscmp(argv[i], L"--sync")) sync = true;
+        else if (!wcscmp(argv[i], L"--gaps")) gapList = true;
+        else if (!wcscmp(argv[i], L"--at") && i + 1 < argc) atSec = _wtof(argv[++i]);
+        else bmp = argv[i];
+    }
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     MFStartup(MF_VERSION);
     ComPtr<IMFSourceReader> r;
@@ -223,6 +230,9 @@ int wmain(int argc, wchar_t **argv) {
     /* pass 1: compressed samples, timestamps and keyframes (no decoding) */
     LONGLONG prev = -1, first = -1, last = 0, frameDur = 0;
     long long frames = 0, gaps = 0, missing = 0, keys = 0, maxGapMs = 0;
+    static double gapAt[400];
+    static long long gapMs[400];
+    int gapN = 0;
     long long lastKey = -1, maxKeyGap = 0;
     for (;;) {
         DWORD flags = 0;
@@ -236,7 +246,11 @@ int wmain(int argc, wchar_t **argv) {
         if (first < 0) first = t;
         if (prev >= 0 && frameDur) {
             LONGLONG diff = t - prev;
-            if (diff > frameDur * 3 / 2) { gaps++; missing += (diff + frameDur / 2) / frameDur - 1; }
+            if (diff > frameDur * 3 / 2) {
+                gaps++;
+                missing += (diff + frameDur / 2) / frameDur - 1;
+                if (gapN < 400) { gapAt[gapN] = prev / 1e7; gapMs[gapN] = diff / 10000; gapN++; }
+            }
             if (diff / 10000 > maxGapMs) maxGapMs = diff / 10000;
         }
         if (MFGetAttributeUINT32(s.Get(), MFSampleExtension_CleanPoint, 0)) {
@@ -252,6 +266,11 @@ int wmain(int argc, wchar_t **argv) {
     printf("frames: %lld over %.3f s = %.2f fps average\n", frames, span, span > 0 ? frames / span : 0.0);
     printf("timestamp gaps: %lld (about %lld frames missing), largest step %lld ms\n", gaps, missing, maxGapMs);
     printf("keyframes: %lld, longest keyframe interval %lld frames\n", keys, maxKeyGap ? maxKeyGap : frames);
+    if (gapList && gapN) {
+        printf("gaps (time s : length ms):");
+        for (int i = 0; i < gapN; i++) printf("%s %.1f:%lld", i % 10 ? "" : "\n ", gapAt[i], gapMs[i]);
+        printf("\n");
+    }
 
     static double onsets[4096], flashes[4096];
     int no = AudioPass(argv[1], onsets, 4096);
@@ -269,12 +288,21 @@ int wmain(int argc, wchar_t **argv) {
         rgb->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_RGB32);
         r2->SetCurrentMediaType(V, nullptr, rgb.Get());
         long long want = frames / 2, n = 0;
+        if (atSec >= 0) {   /* --at <seconds>: jump close to that time first */
+            PROPVARIANT pos;
+            PropVariantInit(&pos);
+            pos.vt = VT_I8;
+            pos.hVal.QuadPart = (LONGLONG)((atSec > 3 ? atSec - 3 : 0) * 1e7);
+            r2->SetCurrentPosition(GUID_NULL, pos);
+        }
         for (;;) {
             DWORD flags = 0;
             LONGLONG t = 0;
             ComPtr<IMFSample> s;
             if (FAILED(r2->ReadSample(V, 0, nullptr, &flags, &t, &s)) || (flags & MF_SOURCE_READERF_ENDOFSTREAM)) break;
-            if (!s || n++ < want) continue;
+            if (!s) continue;
+            if (atSec >= 0 ? t / 1e7 < atSec : n++ < want) continue;
+            want = n;
             /* the decoder pads rows (1366 wide -> aligned stride): use the real stride */
             ComPtr<IMFMediaType> cur;
             r2->GetCurrentMediaType(V, &cur);

@@ -3,11 +3,15 @@
 #include <codecapi.h>
 #include <mferror.h>
 
-HwEncoder::HwEncoder() { idle_ = CreateEventW(nullptr, TRUE, TRUE, nullptr); }
+HwEncoder::HwEncoder() {
+    idle_ = CreateEventW(nullptr, TRUE, TRUE, nullptr);
+    work_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+}
 
 HwEncoder::~HwEncoder() {
     Shutdown();
     if (idle_) CloseHandle(idle_);
+    if (work_) CloseHandle(work_);
 }
 
 STDMETHODIMP HwEncoder::QueryInterface(REFIID riid, void **pp) {
@@ -125,22 +129,45 @@ HRESULT HwEncoder::Init(IMFActivate *act, IMFDXGIDeviceManager *mgr, const Encod
     HR_RET(mft_.As(&gen_));
     HR_RET(mft_->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0));
     HR_RET(mft_->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0));
+    feederStop_ = 0;
+    feeder_ = CreateThread(nullptr, 0, &HwEncoder::FeederMain, this, 0, nullptr);
+    if (!feeder_) return E_FAIL;
     ResetEvent(idle_);
     HRESULT hr = gen_->BeginGetEvent(this, nullptr);
     if (FAILED(hr)) { SetEvent(idle_); return hr; }
     return S_OK;
 }
 
-void HwEncoder::FeedLocked() {
-    while (need_ > 0 && qCount_ > 0) {
-        IMFSample *s = q_[qHead_];
-        q_[qHead_] = nullptr;
-        qHead_ = (qHead_ + 1) % kQueue;
-        qCount_--;
-        HRESULT hr = mft_->ProcessInput(inId_, s, 0);
-        s->Release();
-        need_--;
-        if (FAILED(hr)) LogF("Encoder ProcessInput failed: hr=0x%08lX", (unsigned long)hr);
+DWORD WINAPI HwEncoder::FeederMain(void *p) {
+    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    static_cast<HwEncoder *>(p)->FeederLoop();
+    CoUninitialize();
+    return 0;
+}
+
+/* hands queued frames to the encoder whenever it asks for input */
+void HwEncoder::FeederLoop() {
+    for (;;) {
+        WaitForSingleObject(work_, INFINITE);
+        if (feederStop_) break;
+        for (;;) {
+            IMFSample *s = nullptr;
+            AcquireSRWLockExclusive(&lock_);
+            if (need_ > 0 && qCount_ > 0) {
+                s = q_[qHead_];
+                q_[qHead_] = nullptr;
+                qHead_ = (qHead_ + 1) % kQueue;
+                qCount_--;
+                need_--;
+            }
+            ReleaseSRWLockExclusive(&lock_);
+            if (!s) break;
+            AcquireSRWLockExclusive(&mftLock_);
+            HRESULT hr = mft_->ProcessInput(inId_, s, 0);
+            ReleaseSRWLockExclusive(&mftLock_);
+            s->Release();
+            if (FAILED(hr)) LogF("Encoder ProcessInput failed: hr=0x%08lX", (unsigned long)hr);
+        }
     }
 }
 
@@ -151,10 +178,10 @@ bool HwEncoder::Submit(IMFSample *s) {
         s->AddRef();
         q_[(qHead_ + qCount_) % kQueue] = s;
         qCount_++;
-        FeedLocked();
         ok = true;
     }
     ReleaseSRWLockExclusive(&lock_);
+    if (ok) SetEvent(work_);
     return ok;
 }
 
@@ -176,7 +203,7 @@ void HwEncoder::PullOutput() {
         ob.pSample = mine.Get();
     }
     DWORD status = 0;
-    AcquireSRWLockExclusive(&lock_);
+    AcquireSRWLockExclusive(&mftLock_);
     HRESULT hr = mft_->ProcessOutput(0, 1, &ob, &status);
     if (hr == MF_E_TRANSFORM_STREAM_CHANGE) {
         /* the encoder wants its output type confirmed again (often with the SPS/PPS added) */
@@ -186,7 +213,7 @@ void HwEncoder::PullOutput() {
         if (SUCCEEDED(mft_->GetOutputStreamInfo(outId_, &si)))
             providesSamples_ = (si.dwFlags & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES | MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES)) != 0;
     }
-    ReleaseSRWLockExclusive(&lock_);
+    ReleaseSRWLockExclusive(&mftLock_);
     if (ob.pEvents) ob.pEvents->Release();
     if (FAILED(hr)) {
         if (hr != MF_E_TRANSFORM_STREAM_CHANGE && hr != MF_E_TRANSFORM_NEED_MORE_INPUT)
@@ -214,8 +241,8 @@ STDMETHODIMP HwEncoder::Invoke(IMFAsyncResult *res) {
     case METransformNeedInput:
         AcquireSRWLockExclusive(&lock_);
         need_++;
-        FeedLocked();
         ReleaseSRWLockExclusive(&lock_);
+        SetEvent(work_);
         break;
     case METransformHaveOutput:
         PullOutput();
@@ -248,10 +275,10 @@ HRESULT HwEncoder::Finish(DWORD timeoutMs) {
     ULONGLONG t0 = GetTickCount64();
     while (QueueDepth() > 0 && !failed_ && GetTickCount64() - t0 < timeoutMs / 2) Sleep(5);
     InterlockedExchange(&draining_, 1);
-    AcquireSRWLockExclusive(&lock_);
+    AcquireSRWLockExclusive(&mftLock_);
     mft_->ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, inId_);
     HRESULT hr = mft_->ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, inId_);
-    ReleaseSRWLockExclusive(&lock_);
+    ReleaseSRWLockExclusive(&mftLock_);
     if (FAILED(hr)) { LogF("Encoder drain failed: hr=0x%08lX", (unsigned long)hr); return hr; }
     if (WaitForSingleObject(idle_, timeoutMs) != WAIT_OBJECT_0) {
         LogF("Encoder drain timed out after %lu ms", timeoutMs);
@@ -261,7 +288,7 @@ HRESULT HwEncoder::Finish(DWORD timeoutMs) {
 }
 
 void HwEncoder::ForceKeyframe() {
-    AcquireSRWLockExclusive(&lock_);
+    AcquireSRWLockExclusive(&mftLock_);
     ComPtr<ICodecAPI> c;
     if (mft_ && SUCCEEDED(mft_.As(&c))) {
         VARIANT v;
@@ -271,17 +298,24 @@ void HwEncoder::ForceKeyframe() {
         HRESULT hr = c->SetValue(&CODECAPI_AVEncVideoForceKeyFrame, &v);
         if (FAILED(hr)) LogF("Encoder cannot force a keyframe (hr=0x%08lX); the file starts at the next one", (unsigned long)hr);
     }
-    ReleaseSRWLockExclusive(&lock_);
+    ReleaseSRWLockExclusive(&mftLock_);
 }
 
 HRESULT HwEncoder::GetOutputType(IMFMediaType **t) {
-    AcquireSRWLockExclusive(&lock_);
+    AcquireSRWLockExclusive(&mftLock_);
     HRESULT hr = mft_ ? mft_->GetOutputCurrentType(outId_, t) : E_UNEXPECTED;
-    ReleaseSRWLockExclusive(&lock_);
+    ReleaseSRWLockExclusive(&mftLock_);
     return hr;
 }
 
 void HwEncoder::Shutdown() {
+    if (feeder_) {
+        InterlockedExchange(&feederStop_, 1);
+        SetEvent(work_);
+        WaitForSingleObject(feeder_, 5000);
+        CloseHandle(feeder_);
+        feeder_ = nullptr;
+    }
     if (!mft_) return;
     InterlockedExchange(&stopEvents_, 1);
     mft_->ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);

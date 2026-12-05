@@ -88,13 +88,14 @@ bool DupCapture::TakePointerShape(BYTE **bgra, int *w, int *h) {
     return true;
 }
 
-HRESULT DupCapture::Next(ID3D11Texture2D **tex, int *w, int *h) {
+HRESULT DupCapture::Next(ID3D11Texture2D **tex, int *w, int *h, UINT timeoutMs) {
     *tex = nullptr;
     if (!dup_) return E_UNEXPECTED;
     if (held_) Done();
     DXGI_OUTDUPL_FRAME_INFO fi;
     ComPtr<IDXGIResource> res;
-    HRESULT hr = dup_->AcquireNextFrame(0, &fi, &res);
+    /* keep timeoutMs 0 here: waiting inside AcquireNextFrame holds the D3D11 device lock */
+    HRESULT hr = dup_->AcquireNextFrame(timeoutMs, &fi, &res);
     if (hr == DXGI_ERROR_WAIT_TIMEOUT) return S_FALSE;
     if (FAILED(hr)) return hr;
     held_ = true;

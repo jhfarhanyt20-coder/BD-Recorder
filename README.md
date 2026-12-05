@@ -114,11 +114,16 @@ WASAPI loopback + mic → mix → AAC (Media Foundation) ──┘
 
 - One D3D11 device (on the GPU that shows the monitor) for capture, scaling and
   the encoder; multithread protection on. No shaders, no `Map()` of frames.
-- The capture thread runs under MMCSS "Capture" and wakes on a high-resolution
-  waitable timer at the target FPS (no busy loop). If the screen did not change,
-  the last frame is sent again with a new timestamp (constant frame rate file).
-  A pool of 6 NV12 textures is reused; Media Foundation tells us when the
-  encoder is done with each one.
+- Three video threads, so a game that keeps the GPU busy never breaks the
+  timing: the **capture** thread grabs and converts screen images (it may be
+  slowed by the game), the **clock** thread (MMCSS "Capture", high-resolution
+  waitable timer, no busy loop) sends the newest image every frame — the last
+  one again if nothing changed, and the missed ones after a system stall — so
+  the file is a steady 60 FPS with no time gaps, and a **feeder** thread hands
+  frames to the hardware encoder. Desktop Duplication never waits inside
+  `AcquireNextFrame` (that would hold the shared D3D11 lock and stall the encoder).
+  A pool of 12 NV12 textures and a 48-frame encoder queue ride out GPU-heavy
+  moments; Media Foundation tells us when the encoder is done with each texture.
 - The encoder is event-driven (async MFT): rate control, bitrate, GOP
   (default 2 s), 0 B-frames, low-latency mode via `ICodecAPI`.
 - Audio packets carry the QPC time they were captured; samples are placed on
@@ -138,6 +143,7 @@ DDR3, 1366×768 @ 60 Hz, Windows 10 21H2. Full details: `docs/benchmarks.md`.
 | BD Recorder CPU while recording 720p60 (desktop) | 0.18–1.05 % of the whole CPU |
 | BD Recorder CPU idle in the tray (not recording) | 0.000 % over 20 s, 16 MB RAM |
 | Frames | exactly 60.00 FPS in the file, 0 dropped, 0 timestamp gaps |
+| Free Fire in BlueStacks, 60 s while playing (0.0.3) | 60.00 FPS, 0 gaps, 0 dropped, 2.3 % CPU |
 | A/V sync (flash + beep test, 18 events) | +8 ms average (−28 … +22 ms) |
 | **Game FPS loss** | **not measured yet** — needs a session with BlueStacks + Free Fire |
 

@@ -9,7 +9,7 @@ class DupCapture : public ICapture {
 public:
     ~DupCapture() { Stop(); }
     HRESULT Start(ID3D11Device *dev, IDXGIOutput1 *out);
-    HRESULT Next(ID3D11Texture2D **tex, int *w, int *h) override;
+    HRESULT Next(ID3D11Texture2D **tex, int *w, int *h, UINT timeoutMs) override;
     void Done() override;
     HRESULT Restart() override { return (dev_ && out_) ? Start(dev_.Get(), out_.Get()) : E_UNEXPECTED; }
     void Stop() override;

@@ -21,7 +21,8 @@ struct WgcState {
     wgc::Direct3D11CaptureFramePool pool{ nullptr };
     wgc::GraphicsCaptureSession session{ nullptr };
     wgc::Direct3D11CaptureFrame frame{ nullptr };
-    winrt::event_token closedToken{};
+    winrt::event_token closedToken{}, frameToken{};
+    HANDLE frameEvt = nullptr;   /* set by FrameArrived: Next() waits on it instead of polling */
     SizeInt32 size{};
     volatile LONG closed = 0;
 };
@@ -53,6 +54,9 @@ HRESULT WgcCapture::Start(ID3D11Device *dev, HWND window, bool cursor) {
         s->closedToken = s->item.Closed([s](auto &&, auto &&) { InterlockedExchange(&s->closed, 1); });
         s->size = s->item.Size();
         s->pool = wgc::Direct3D11CaptureFramePool::CreateFreeThreaded(s->dev, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, s->size);
+        s->frameEvt = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        HANDLE evt = s->frameEvt;
+        s->frameToken = s->pool.FrameArrived([evt](auto &&, auto &&) { SetEvent(evt); });
         s->session = s->pool.CreateCaptureSession(s->item);
         try { s->session.IsCursorCaptureEnabled(cursor); } catch (...) {}   /* Windows 10 2004+ */
         try { s->session.IsBorderRequired(false); } catch (...) {}          /* Windows 11 only */
@@ -60,9 +64,11 @@ HRESULT WgcCapture::Start(ID3D11Device *dev, HWND window, bool cursor) {
     } catch (winrt::hresult_error const &e) {
         HRESULT hr = e.code();
         LogF("Window capture failed: hr=0x%08lX", (unsigned long)hr);
+        if (s->frameEvt) CloseHandle(s->frameEvt);
         delete s;
         return hr;
     } catch (...) {
+        if (s->frameEvt) CloseHandle(s->frameEvt);
         delete s;
         return E_FAIL;
     }
@@ -70,12 +76,13 @@ HRESULT WgcCapture::Start(ID3D11Device *dev, HWND window, bool cursor) {
     return S_OK;
 }
 
-HRESULT WgcCapture::Next(ID3D11Texture2D **tex, int *w, int *h) {
+HRESULT WgcCapture::Next(ID3D11Texture2D **tex, int *w, int *h, UINT timeoutMs) {
     *tex = nullptr;
     if (!s_) return E_UNEXPECTED;
     if (s_->closed) return HRESULT_FROM_WIN32(ERROR_INVALID_WINDOW_HANDLE);
     try {
         Done();
+        if (timeoutMs) WaitForSingleObject(s_->frameEvt, timeoutMs);
         /* take the newest frame, drop older ones */
         wgc::Direct3D11CaptureFrame f{ nullptr };
         for (;;) {
@@ -135,8 +142,10 @@ void WgcCapture::Stop() {
         Done();
         if (s_->session) s_->session.Close();
         if (s_->pool) s_->pool.Close();
+        if (s_->pool) s_->pool.FrameArrived(s_->frameToken);
         if (s_->item) s_->item.Closed(s_->closedToken);
     } catch (...) {}
+    if (s_->frameEvt) CloseHandle(s_->frameEvt);
     delete s_;
     s_ = nullptr;
 }

@@ -31,6 +31,7 @@ set OBJS=build\obj\log.obj build\obj\settings.obj build\obj\hwdetect.obj build\o
 cl %CF% /Fobuild\obj\ src\cli\bdrec_cli.cpp %OBJS% /Fe:build\bdrec-cli.exe /link /SUBSYSTEM:CONSOLE /OPT:REF /OPT:ICF %LIBS% || exit /b 1
 cl /nologo /O1 /MT /W3 /utf-8 /DUNICODE /D_UNICODE /Fobuild\obj\ tools\verify\mp4_verify.cpp /Fe:build\mp4_verify.exe /link /SUBSYSTEM:CONSOLE >nul || exit /b 1
 cl /nologo /O1 /MT /W3 /utf-8 /DUNICODE /D_UNICODE /Fobuild\obj\ tools\verify\avsync_flash.cpp /Fe:build\avsync_flash.exe /link /SUBSYSTEM:WINDOWS >nul || exit /b 1
+cl /nologo /O1 /MT /W3 /utf-8 /DUNICODE /D_UNICODE /Fobuild\obj\ tools\verify\gpu_load.cpp /Fe:build\gpu_load.exe /link /SUBSYSTEM:CONSOLE >nul || exit /b 1
 
 if exist src\app\app.cpp (
   rc /nologo /fo build\obj\app.res src\app\app.rc || exit /b 1

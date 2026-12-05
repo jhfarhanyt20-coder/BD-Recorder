@@ -12,7 +12,7 @@ public:
     ~WgcCapture() { Stop(); }
     static bool Supported();
     HRESULT Start(ID3D11Device *dev, HWND window, bool cursor);
-    HRESULT Next(ID3D11Texture2D **tex, int *w, int *h) override;
+    HRESULT Next(ID3D11Texture2D **tex, int *w, int *h, UINT timeoutMs) override;
     void Done() override;
     HRESULT Restart() override;
     void Stop() override;

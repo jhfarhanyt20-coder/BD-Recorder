@@ -82,7 +82,7 @@ HRESULT Recorder::Start(const EngineOptions &o) {
     OutputSize(srcW, srcH, o.video.height, &outW, &outH);
     fps_ = o.video.fps;
     /* the pointer is drawn by us only for monitor capture; Windows draws it in window capture */
-    hr = conv_.Init(dev_.Get(), srcW, srcH, outW, outH, fps_, 6, o.cursor && !o.window);
+    hr = conv_.Init(dev_.Get(), srcW, srcH, outW, outH, fps_, 12, o.cursor && !o.window);   /* 12 NV12 images in flight: absorbs encoder slow-downs */
     if (FAILED(hr)) { LogF("GPU converter failed: hr=0x%08lX", (unsigned long)hr); Cleanup(); return hr; }
 
     /* encoder: the one chosen in settings, else the first hardware encoder of this GPU */
@@ -129,9 +129,11 @@ HRESULT Recorder::Start(const EngineOptions &o) {
     stop_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     QueryPerformanceFrequency(&qpcFreq_);
     QueryPerformanceCounter(&qpcStart_);
+    latest_ = -1;
+    gthread_ = CreateThread(nullptr, 0, &Recorder::GrabMain, this, 0, nullptr);
     vthread_ = CreateThread(nullptr, 0, &Recorder::VideoMain, this, 0, nullptr);
     if (audioOn_) athread_ = CreateThread(nullptr, 0, &Recorder::AudioMain, this, 0, nullptr);
-    if (!vthread_) { Stop(); return E_FAIL; }
+    if (!vthread_ || !gthread_) { Stop(); return E_FAIL; }
     return S_OK;
 }
 
@@ -139,6 +141,7 @@ HRESULT Recorder::Stop() {
     if (!vthread_ && !dev_) return S_OK;
     if (stop_) SetEvent(stop_);
     if (vthread_) { WaitForSingleObject(vthread_, INFINITE); CloseHandle(vthread_); vthread_ = nullptr; }
+    if (gthread_) { WaitForSingleObject(gthread_, INFINITE); CloseHandle(gthread_); gthread_ = nullptr; }
     if (athread_) { WaitForSingleObject(athread_, INFINITE); CloseHandle(athread_); athread_ = nullptr; }
     HRESULT hr = enc_.Finish(5000);   /* last video packets still reach the file */
     StopFile();
@@ -147,12 +150,15 @@ HRESULT Recorder::Stop() {
     GetStats(&s);
     LogF("Engine off: %lld frames (%lld new, %lld repeated), %lld dropped, %lld late ticks",
          s.ticks, s.newFrames, s.repeats, s.dropped, s.late);
+    LogF("Timing worst/slow(>8ms): clock wake %.1f ms/%lld, GPU convert %.1f ms/%lld, encoder hand-off %.1f ms/%lld",
+         s.maxWakeMs, s.slowWake, s.maxConvMs, s.slowConv, s.maxSubmitMs, s.slowSubmit);
     return hr;
 }
 
 void Recorder::Cleanup() {
     enc_.Shutdown();
     aac_.Shutdown();
+    if (latest_ >= 0) { conv_.Unref(latest_); latest_ = -1; }
     if (cap_) cap_->Stop();
     cap_ = nullptr;
     conv_.Shutdown();
@@ -171,11 +177,42 @@ void Recorder::Cleanup() {
 
 /* ================================================================ video thread */
 
+/* The clock thread: one frame to the encoder per tick, never waits for the GPU. */
 DWORD WINAPI Recorder::VideoMain(void *p) {
+    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    static_cast<Recorder *>(p)->PaceLoop();
+    CoUninitialize();
+    return 0;
+}
+
+/* The capture thread: screen images -> GPU NV12. May be slowed by a busy GPU
+ * without ever delaying the clock. */
+DWORD WINAPI Recorder::GrabMain(void *p) {
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     static_cast<Recorder *>(p)->CaptureLoop();
     CoUninitialize();
     return 0;
+}
+
+/* newest converted image (holds one reference) */
+void Recorder::Publish(int slot) {
+    AcquireSRWLockExclusive(&latestLock_);
+    int old = latest_;
+    latest_ = slot;
+    latestFresh_ = true;
+    ReleaseSRWLockExclusive(&latestLock_);
+    if (old >= 0) conv_.Unref(old);
+}
+
+/* the newest image with an extra reference for the caller, or -1 */
+int Recorder::TakeLatest(bool *fresh) {
+    AcquireSRWLockExclusive(&latestLock_);
+    int s = latest_;
+    *fresh = latestFresh_;
+    latestFresh_ = false;
+    if (s >= 0) conv_.Ref(s);
+    ReleaseSRWLockExclusive(&latestLock_);
+    return s;
 }
 
 IMFSample *Recorder::MakeSample(int slot, LONGLONG time, LONGLONG dur) {
@@ -208,18 +245,93 @@ IMFSample *Recorder::MakeSample(int slot, LONGLONG time, LONGLONG dur) {
     return s.Detach();
 }
 
+void Recorder::Measure(double *maxMs, LONG64 *slow, double ms) {
+    AcquireSRWLockExclusive(&statLock_);
+    if (ms > *maxMs) *maxMs = ms;
+    if (ms > 8.0) (*slow)++;
+    ReleaseSRWLockExclusive(&statLock_);
+}
+
 void Recorder::CaptureLoop() {
+    DWORD task = 0;
+    HANDLE mmcss = AvSetMmThreadCharacteristicsW(L"Capture", &task);
+    const LONGLONG freq = qpcFreq_.QuadPart;
+    const LONGLONG minGap = freq / fps_ * 3 / 4;   /* a faster screen than the recording: do not convert every frame */
+    LONGLONG lastConv = 0;
+    bool capOk = true;
+    ULONGLONG lastRetry = 0;
+    const bool dupMode = cap_ == &dup_;
+    /* Desktop Duplication must never wait inside AcquireNextFrame: it would hold the
+     * shared D3D11 device lock and stall the hardware encoder. So it looks without
+     * waiting, and sleeps half a frame on a precise timer in between. Window capture
+     * waits on its own FrameArrived event, which holds no lock. */
+    const UINT halfMs = (UINT)(500 / fps_) ? (UINT)(500 / fps_) : 1;
+    HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+    if (!timer) timer = CreateWaitableTimerW(nullptr, FALSE, nullptr);
+    HANDLE waits[2] = { stop_, timer };
+
+    while (WaitForSingleObject(stop_, 0) != WAIT_OBJECT_0) {
+        if (!capOk) {
+            if (sourceLost_ || GetTickCount64() - lastRetry < 250) { WaitForSingleObject(stop_, 50); continue; }
+            lastRetry = GetTickCount64();
+            if (SUCCEEDED(cap_->Restart())) { capOk = true; LogF("Capture back"); }
+            continue;
+        }
+        ID3D11Texture2D *tex = nullptr;
+        int w = 0, h = 0;
+        HRESULT hr = cap_->Next(&tex, &w, &h, dupMode ? 0 : 50);
+        bool ptrMoved = false;
+        if (dupMode && conv_.CursorActive()) {
+            BYTE *shape;
+            int sw, sh;
+            if (dup_.TakePointerShape(&shape, &sw, &sh)) conv_.SetPointerShape(shape, sw, sh);
+            ptrMoved = dup_.PointerChanged();
+            conv_.SetPointer(dup_.PointerVisible(), dup_.PointerPos());
+        }
+        if (hr == S_OK || (hr == S_FALSE && ptrMoved)) {
+            LARGE_INTEGER now, t1;
+            QueryPerformanceCounter(&now);
+            LONGLONG wait = lastConv + minGap - now.QuadPart;
+            if (wait > 0) WaitForSingleObject(stop_, (DWORD)(wait * 1000 / freq) + 1);
+            QueryPerformanceCounter(&now);
+            int s = hr == S_OK ? conv_.Convert(tex, w, h) : conv_.Recompose();
+            QueryPerformanceCounter(&t1);
+            Measure(&st_.maxConvMs, &st_.slowConv, (double)(t1.QuadPart - now.QuadPart) * 1000.0 / freq);
+            if (tex) { tex->Release(); cap_->Done(); }
+            lastConv = t1.QuadPart;
+            if (s >= 0) Publish(s);
+            else {
+                AcquireSRWLockExclusive(&statLock_);
+                st_.dropped++;   /* every GPU slot still in the encoder: this image is skipped */
+                ReleaseSRWLockExclusive(&statLock_);
+            }
+        } else if (hr == S_FALSE && dupMode) {
+            LARGE_INTEGER rel;
+            rel.QuadPart = -(LONGLONG)halfMs * 10000;
+            SetWaitableTimer(timer, &rel, 0, nullptr, nullptr, FALSE);
+            WaitForMultipleObjects(2, waits, FALSE, INFINITE);
+        } else if (FAILED(hr)) {
+            if (cap_->Ended()) {
+                if (!sourceLost_) LogF("The captured window was closed");
+                InterlockedExchange(&sourceLost_, 1);
+            } else LogF("Capture lost (hr=0x%08lX), retrying", (unsigned long)hr);
+            cap_->Stop();
+            capOk = false;
+        }
+    }
+    if (cap_) cap_->Done();
+    if (timer) CloseHandle(timer);
+    if (mmcss) AvRevertMmThreadCharacteristics(mmcss);
+}
+
+void Recorder::PaceLoop() {
     DWORD task = 0;
     HANDLE mmcss = AvSetMmThreadCharacteristicsW(L"Capture", &task);
     HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
     if (!timer) timer = CreateWaitableTimerW(nullptr, FALSE, nullptr);   /* Windows before 10 1803 */
     const LONGLONG fps = fps_, freq = qpcFreq_.QuadPart, start = qpcStart_.QuadPart;
     LONGLONG i = 0;
-    int last = -1;
-    bool capOk = true;
-    ULONGLONG lastRetry = 0;
     HANDLE waits[2] = { stop_, timer };
-    const bool dupMode = cap_ == &dup_;
 
     for (;;) {
         LONGLONG due = start + i * freq / fps;
@@ -231,69 +343,41 @@ void Recorder::CaptureLoop() {
             if (rel.QuadPart == 0) rel.QuadPart = -1;
             SetWaitableTimer(timer, &rel, 0, nullptr, nullptr, FALSE);
             if (WaitForMultipleObjects(2, waits, FALSE, INFINITE) == WAIT_OBJECT_0) break;
-        } else {
-            if (WaitForSingleObject(stop_, 0) == WAIT_OBJECT_0) break;
-            LONGLONG behind = (now.QuadPart - due) * fps / freq;
-            if (behind >= 2) {   /* woke far too late (system stall): skip, don't burst */
-                AcquireSRWLockExclusive(&statLock_);
-                st_.late += behind;
-                ReleaseSRWLockExclusive(&statLock_);
-                i += behind;
-            }
-        }
+            QueryPerformanceCounter(&now);
+            Measure(&st_.maxWakeMs, &st_.slowWake, (double)(now.QuadPart - due) * 1000.0 / freq);
+        } else if (WaitForSingleObject(stop_, 0) == WAIT_OBJECT_0) break;
 
-        bool fresh = false, drop = false;
-        if (capOk) {
-            ID3D11Texture2D *tex = nullptr;
-            int w = 0, h = 0;
-            HRESULT hr = cap_->Next(&tex, &w, &h);
-            bool ptrMoved = false;
-            if (dupMode && conv_.CursorActive()) {
-                BYTE *shape;
-                int sw, sh;
-                if (dup_.TakePointerShape(&shape, &sw, &sh)) conv_.SetPointerShape(shape, sw, sh);
-                ptrMoved = dup_.PointerChanged();
-                conv_.SetPointer(dup_.PointerVisible(), dup_.PointerPos());
-            }
-            int s = -2;
-            if (hr == S_OK) {
-                s = conv_.Convert(tex, w, h);
-                tex->Release();
-                cap_->Done();
-            } else if (hr == S_FALSE && ptrMoved) {
-                s = conv_.Recompose();   /* only the pointer moved: redraw it over the last image */
-            } else if (FAILED(hr)) {
-                if (cap_->Ended()) {
-                    if (!sourceLost_) LogF("The captured window was closed");
-                    InterlockedExchange(&sourceLost_, 1);
-                } else LogF("Capture lost (hr=0x%08lX), retrying", (unsigned long)hr);
-                cap_->Stop();
-                capOk = false;
-            }
-            if (s >= 0) { if (last >= 0) conv_.Unref(last); last = s; fresh = true; }
-            else if (s == -1) drop = true;
-        } else if (!sourceLost_ && GetTickCount64() - lastRetry > 250) {
-            lastRetry = GetTickCount64();
-            if (SUCCEEDED(cap_->Restart())) { capOk = true; LogF("Capture back"); }
-        }
-
-        if (last >= 0) {
+        bool fresh = false;
+        int s = TakeLatest(&fresh);
+        if (s < 0) { i++; continue; }   /* nothing captured yet */
+        /* Woke late (the PC stalled): send the missed ticks too, with the same image,
+         * so the file keeps a steady 60 FPS clock with no time gaps. */
+        LONGLONG shouldBe = (now.QuadPart - start) * fps / freq;
+        int sends = 1;
+        if (shouldBe > i) sends += (int)(shouldBe - i > 8 ? 8 : shouldBe - i);
+        if (shouldBe - i > 8) i = shouldBe - 8;   /* a very long stall: keep only the last few */
+        for (int k = 0; k < sends; k++) {
             LONGLONG t = i * 10000000 / fps, d = (i + 1) * 10000000 / fps - t;
-            IMFSample *smp = MakeSample(last, t, d);
+            LARGE_INTEGER s0, s1;
+            QueryPerformanceCounter(&s0);
+            IMFSample *smp = MakeSample(s, t, d);
             bool sent = smp && enc_.Submit(smp);
             if (smp) smp->Release();
+            QueryPerformanceCounter(&s1);
+            Measure(&st_.maxSubmitMs, &st_.slowSubmit, (double)(s1.QuadPart - s0.QuadPart) * 1000.0 / freq);
             int q = enc_.QueueDepth();
             AcquireSRWLockExclusive(&statLock_);
-            if (sent) { st_.ticks++; if (fresh) st_.newFrames++; else st_.repeats++; }
-            if (!sent || drop) st_.dropped++;
+            if (sent) { st_.ticks++; if (fresh && k == 0) st_.newFrames++; else st_.repeats++; }
+            else st_.dropped++;
+            if (k > 0) st_.late++;
             st_.queue = q;
             if (q > st_.maxQueue) st_.maxQueue = q;
             ReleaseSRWLockExclusive(&statLock_);
+            i++;
         }
+        conv_.Unref(s);
         if (enc_.Failed()) { InterlockedExchange(&failed_, 1); break; }
-        i++;
     }
-    if (last >= 0) conv_.Unref(last);
     if (timer) CloseHandle(timer);
     if (mmcss) AvRevertMmThreadCharacteristics(mmcss);
 }
