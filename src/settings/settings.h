@@ -41,6 +41,9 @@ struct Settings {
     VideoConfig custom;             /* used when preset == PRESET_CUSTOM */
     WCHAR encoder[128];             /* L"auto" or an encoder's friendly name */
     int monitor;                    /* 0 = first output */
+    int captureMode;                /* 0 = whole monitor, 1 = one window */
+    WCHAR windowExe[MAX_PATH];      /* window mode: the program, e.g. HD-Player.exe */
+    WCHAR windowTitle[256];         /* window mode: title, used when the exe matches several */
     bool cursor;
     bool sysAudio; int sysVolume;   /* volume 0..200 % */
     bool mic; WCHAR micDevice[256]; int micVolume;   /* micDevice empty = default */
@@ -49,8 +52,7 @@ struct Settings {
     bool replayEnabled; int replaySeconds;
     WCHAR outDir[MAX_PATH];         /* empty = default (Videos\BD Recorder) */
     WCHAR namePattern[128];
-    bool autoVertical; int verticalCrop; int verticalHeight;   /* crop 0 left 1 center 2 right; 1920 or 1280 */
-    bool sounds, notifications, recDot, startWithWindows;
+    bool sounds, notifications, recDot, startWithWindows, perfLog;
 };
 
 /* ---- presets ---- */

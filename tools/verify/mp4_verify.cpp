@@ -1,14 +1,17 @@
-/* mp4_verify <file.mp4> [frame.bmp]
+/* mp4_verify <file.mp4> [frame.bmp] [--sync]
  * Reads a recording with the Media Foundation source reader and reports:
  * codec, size, frame count, duration, average fps, timestamp gaps (dropped
  * frames show as gaps), keyframe interval; optionally saves the middle frame
- * as a .bmp to check colours and scaling by eye. Read-only. */
+ * as a .bmp to check colours and scaling by eye. Also decodes the audio
+ * (length, start, level). --sync: measures A/V offset on a recording of
+ * avsync_flash (white flash + beep once a second). Read-only. */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <mfapi.h>
 #include <mfidl.h>
 #include <mfreadwrite.h>
 #include <stdio.h>
+#include <math.h>
 #include <wrl/client.h>
 using Microsoft::WRL::ComPtr;
 
@@ -38,8 +41,161 @@ static void SaveBmp(const wchar_t *path, const BYTE *bgra, int w, int h, LONG st
     CloseHandle(f);
 }
 
+
+static const DWORD kV = (DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM;
+static const DWORD kA = (DWORD)MF_SOURCE_READER_FIRST_AUDIO_STREAM;
+
+/* decodes the audio: prints length / start / level; collects beep onsets (seconds) */
+static int AudioPass(const wchar_t *path, double *onsets, int maxOnsets) {
+    ComPtr<IMFSourceReader> r;
+    if (FAILED(MFCreateSourceReaderFromURL(path, nullptr, &r))) return 0;
+    r->SetStreamSelection((DWORD)MF_SOURCE_READER_ALL_STREAMS, FALSE);
+    if (FAILED(r->SetStreamSelection(kA, TRUE))) return 0;
+    ComPtr<IMFMediaType> t;
+    MFCreateMediaType(&t);
+    t->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio);
+    t->SetGUID(MF_MT_SUBTYPE, MFAudioFormat_Float);
+    if (FAILED(r->SetCurrentMediaType(kA, nullptr, t.Get()))) { printf("audio: cannot decode\n"); return 0; }
+    ComPtr<IMFMediaType> cur;
+    r->GetCurrentMediaType(kA, &cur);
+    UINT32 rate = MFGetAttributeUINT32(cur.Get(), MF_MT_AUDIO_SAMPLES_PER_SECOND, 48000);
+    UINT32 ch = MFGetAttributeUINT32(cur.Get(), MF_MT_AUDIO_NUM_CHANNELS, 2);
+    double first = -1, peak = 0, sumSq = 0;
+    long long total = 0;
+    int n = 0;
+    double quietSince = 0, pos = 0;
+    bool quiet = true;
+    const int kBlock = 240;
+    static float gBuf[240];
+    int gN = 0;
+    for (;;) {
+        DWORD fl = 0;
+        LONGLONG ts = 0;
+        ComPtr<IMFSample> s;
+        if (FAILED(r->ReadSample(kA, 0, nullptr, &fl, &ts, &s)) || (fl & MF_SOURCE_READERF_ENDOFSTREAM)) break;
+        if (!s) continue;
+        if (first < 0) { first = ts / 1e7; pos = first; }
+        ComPtr<IMFMediaBuffer> b;
+        s->ConvertToContiguousBuffer(&b);
+        BYTE *p = nullptr;
+        DWORD len = 0;
+        b->Lock(&p, nullptr, &len);
+        const float *f = (const float *)p;
+        DWORD frames = len / 4 / ch;
+        pos = ts / 1e7;
+        for (DWORD i = 0; i < frames; i++) {
+            float v = fabsf(f[i * ch]);
+            if (v > peak) peak = v;
+            sumSq += (double)v * v;
+            /* 1 kHz tone detector (Goertzel over 5 ms blocks): ignores other sounds */
+            gBuf[gN++] = f[i * ch];
+            if (gN == kBlock) {
+                double coeff = 2 * cos(2 * 3.14159265358979 * 1000.0 / rate), s1 = 0, s2 = 0;
+                for (int k = 0; k < kBlock; k++) { double s0 = gBuf[k] + coeff * s1 - s2; s2 = s1; s1 = s0; }
+                double mag = sqrt(s1 * s1 + s2 * s2 - coeff * s1 * s2) * 2 / kBlock;
+                double tm = pos + ((double)i + 1 - kBlock) / rate;
+                if (mag > 0.12) {
+                    if (quiet && tm - quietSince > 0.3 && n < maxOnsets) onsets[n++] = tm;
+                    quiet = false;
+                    quietSince = tm;
+                } else if (!quiet && tm - quietSince > 0.05) quiet = true;
+                gN = 0;
+            }
+        }
+        b->Unlock();
+        total += frames;
+    }
+    printf("audio: %.3f s decoded, starts at %.0f ms, peak %.2f, rms %.4f%s\n", (double)total / rate, first * 1000, peak,
+           total ? sqrt(sumSq / total) : 0.0, peak < 0.001 ? "  (SILENT)" : "");
+    return n;
+}
+
+/* white flashes in the middle of the picture (seconds) */
+static int FlashPass(const wchar_t *path, double *flashes, int maxN) {
+    ComPtr<IMFAttributes> a;
+    MFCreateAttributes(&a, 1);
+    a->SetUINT32(MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, TRUE);
+    ComPtr<IMFSourceReader> r;
+    if (FAILED(MFCreateSourceReaderFromURL(path, a.Get(), &r))) return 0;
+    r->SetStreamSelection((DWORD)MF_SOURCE_READER_ALL_STREAMS, FALSE);
+    r->SetStreamSelection(kV, TRUE);
+    ComPtr<IMFMediaType> t;
+    MFCreateMediaType(&t);
+    t->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
+    t->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_RGB32);
+    r->SetCurrentMediaType(kV, nullptr, t.Get());
+    ComPtr<IMFMediaType> cur;
+    r->GetCurrentMediaType(kV, &cur);
+    UINT32 w = 0, h = 0;
+    MFGetAttributeSize(cur.Get(), MF_MT_FRAME_SIZE, &w, &h);
+    int n = 0;
+    bool white = false;
+    double maxLum = 0;
+    long frames = 0;
+    for (;;) {
+        DWORD fl = 0;
+        LONGLONG ts = 0;
+        ComPtr<IMFSample> s;
+        if (FAILED(r->ReadSample(kV, 0, nullptr, &fl, &ts, &s)) || (fl & MF_SOURCE_READERF_ENDOFSTREAM)) break;
+        if (!s) continue;
+        ComPtr<IMFMediaBuffer> b;
+        s->GetBufferByIndex(0, &b);
+        ComPtr<IMF2DBuffer> b2;
+        BYTE *p = nullptr;
+        LONG stride = 0;
+        bool locked2d = SUCCEEDED(b.As(&b2)) && SUCCEEDED(b2->Lock2D(&p, &stride));
+        if (!locked2d) {
+            DWORD len = 0;
+            if (FAILED(b->Lock(&p, nullptr, &len))) continue;
+            stride = (LONG)MFGetAttributeUINT32(cur.Get(), MF_MT_DEFAULT_STRIDE, w * 4);
+            if (len < (DWORD)(stride * (LONG)h)) stride = (LONG)(len / h);
+        }
+        frames++;
+        double sum = 0;
+        int cnt = 0;
+        for (UINT32 y = h / 2 - 20; y < h / 2 + 20; y += 4)
+            for (UINT32 x = w / 2 - 20; x < w / 2 + 20; x += 4) {
+                const BYTE *px = p + (LONGLONG)y * stride + x * 4;
+                sum += (px[0] + px[1] + px[2]) / 3.0;
+                cnt++;
+            }
+        if (locked2d) b2->Unlock2D(); else b->Unlock();
+        double lum = sum / cnt;
+        if (lum > maxLum) maxLum = lum;
+        if (!white && lum > 180) { white = true; if (n < maxN) flashes[n++] = ts / 1e7; }
+        else if (white && lum < 60) white = false;
+    }
+    printf("video: %ld frames decoded, brightest centre %.0f of 255\n", frames, maxLum);
+    return n;
+}
+
+static void SyncReport(const double *fl, int nf, const double *on, int no) {
+    double sum = 0, mn = 1e9, mx = -1e9;
+    int pairs = 0;
+    for (int i = 0; i < nf; i++) {
+        double best = 1e9;
+        for (int j = 0; j < no; j++) if (fabs(on[j] - fl[i]) < fabs(best)) best = on[j] - fl[i];
+        if (fabs(best) > 0.15) continue;   /* a beep belongs to a flash only if it is close */
+        sum += best;
+        if (best < mn) mn = best;
+        if (best > mx) mx = best;
+        pairs++;
+    }
+    printf("sync: %d flashes, %d beeps, %d pairs\n", nf, no, pairs);
+    printf("  flashes:");
+    for (int i = 0; i < nf && i < 30; i++) printf(" %.3f", fl[i]);
+    printf("\n  beeps:  ");
+    for (int i = 0; i < no && i < 30; i++) printf(" %.3f", on[i]);
+    printf("\n");
+    if (pairs) printf("sync: audio vs video offset avg %+.0f ms, min %+.0f ms, max %+.0f ms (+ = sound later than picture)\n",
+                      sum / pairs * 1000, mn * 1000, mx * 1000);
+}
+
 int wmain(int argc, wchar_t **argv) {
-    if (argc < 2) { printf("usage: mp4_verify file.mp4 [frame.bmp]\n"); return 2; }
+    if (argc < 2) { printf("usage: mp4_verify file.mp4 [frame.bmp] [--sync]\n"); return 2; }
+    bool sync = false;
+    const wchar_t *bmp = nullptr;
+    for (int i = 2; i < argc; i++) { if (!wcscmp(argv[i], L"--sync")) sync = true; else bmp = argv[i]; }
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     MFStartup(MF_VERSION);
     ComPtr<IMFSourceReader> r;
@@ -97,7 +253,10 @@ int wmain(int argc, wchar_t **argv) {
     printf("timestamp gaps: %lld (about %lld frames missing), largest step %lld ms\n", gaps, missing, maxGapMs);
     printf("keyframes: %lld, longest keyframe interval %lld frames\n", keys, maxKeyGap ? maxKeyGap : frames);
 
-    if (argc >= 3) {
+    static double onsets[4096], flashes[4096];
+    int no = AudioPass(argv[1], onsets, 4096);
+    if (sync) SyncReport(flashes, FlashPass(argv[1], flashes, 4096), onsets, no);
+    if (bmp) {
         /* pass 2: decode the middle frame to RGB32 and save it */
         ComPtr<IMFAttributes> a;
         MFCreateAttributes(&a, 1);
@@ -127,18 +286,18 @@ int wmain(int argc, wchar_t **argv) {
             BYTE *p = nullptr;
             LONG stride = 0;
             if (SUCCEEDED(b.As(&b2)) && SUCCEEDED(b2->Lock2D(&p, &stride))) {
-                SaveBmp(argv[2], p, (int)w, (int)h, stride);
+                SaveBmp(bmp, p, (int)w, (int)h, stride);
                 b2->Unlock2D();
             } else {
                 DWORD len = 0;
                 stride = (LONG)MFGetAttributeUINT32(cur.Get(), MF_MT_DEFAULT_STRIDE, cw * 4);
                 s->ConvertToContiguousBuffer(&b);
                 b->Lock(&p, nullptr, &len);
-                SaveBmp(argv[2], p, (int)w, (int)h, stride);
+                SaveBmp(bmp, p, (int)w, (int)h, stride);
                 b->Unlock();
             }
             printf("decoded stride %ld bytes (%u px buffer width)\n", stride, cw);
-            printf("saved frame %lld (t=%.3f s) to %ls\n", want, t / 1e7, argv[2]);
+            printf("saved frame %lld (t=%.3f s) to %ls\n", want, t / 1e7, bmp);
             break;
         }
     }

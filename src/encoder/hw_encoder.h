@@ -31,6 +31,8 @@ public:
     /* Current H.264 output type (has the SPS/PPS once the encoder produced them). */
     HRESULT GetOutputType(IMFMediaType **t);
     int QueueDepth();
+    /* the next frame becomes a keyframe (a recording can start right away) */
+    void ForceKeyframe();
     bool Failed() const { return failed_ != 0; }
 
     /* IMFAsyncCallback (object is owned by its creator; refcount is not used for lifetime) */

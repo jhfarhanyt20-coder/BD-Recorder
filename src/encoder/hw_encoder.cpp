@@ -260,6 +260,20 @@ HRESULT HwEncoder::Finish(DWORD timeoutMs) {
     return failed_ ? E_FAIL : S_OK;
 }
 
+void HwEncoder::ForceKeyframe() {
+    AcquireSRWLockExclusive(&lock_);
+    ComPtr<ICodecAPI> c;
+    if (mft_ && SUCCEEDED(mft_.As(&c))) {
+        VARIANT v;
+        VariantInit(&v);
+        v.vt = VT_UI4;
+        v.ulVal = 1;
+        HRESULT hr = c->SetValue(&CODECAPI_AVEncVideoForceKeyFrame, &v);
+        if (FAILED(hr)) LogF("Encoder cannot force a keyframe (hr=0x%08lX); the file starts at the next one", (unsigned long)hr);
+    }
+    ReleaseSRWLockExclusive(&lock_);
+}
+
 HRESULT HwEncoder::GetOutputType(IMFMediaType **t) {
     AcquireSRWLockExclusive(&lock_);
     HRESULT hr = mft_ ? mft_->GetOutputCurrentType(outId_, t) : E_UNEXPECTED;

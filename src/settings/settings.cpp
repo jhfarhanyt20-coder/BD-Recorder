@@ -232,8 +232,7 @@ void DefaultSettings(Settings *s) {
     s->keyboardHook = false;
     s->replayEnabled = false; s->replaySeconds = 30;
     wcscpy_s(s->namePattern, L"BD-Rec_{date}_{time}");
-    s->autoVertical = false; s->verticalCrop = 1; s->verticalHeight = 1920;
-    s->sounds = true; s->notifications = true; s->recDot = false; s->startWithWindows = false;
+    s->sounds = true; s->notifications = true; s->recDot = false; s->startWithWindows = false; s->perfLog = false;
 }
 
 static int Clamp(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
@@ -249,11 +248,10 @@ void ClampSettings(Settings *s) {
     v.keyframeSec = Clamp(v.keyframeSec, 1, 10);
     v.qualityVsSpeed = Clamp(v.qualityVsSpeed, 0, 100);
     s->monitor = Clamp(s->monitor, 0, 15);
+    s->captureMode = Clamp(s->captureMode, 0, 1);
     s->sysVolume = Clamp(s->sysVolume, 0, 200);
     s->micVolume = Clamp(s->micVolume, 0, 200);
     s->replaySeconds = Clamp(s->replaySeconds, 15, 120);
-    s->verticalCrop = Clamp(s->verticalCrop, 0, 2);
-    s->verticalHeight = s->verticalHeight <= 1280 ? 1280 : 1920;
     if (!s->namePattern[0]) wcscpy_s(s->namePattern, L"BD-Rec_{date}_{time}");
     if (!s->encoder[0]) wcscpy_s(s->encoder, L"auto");
 }
@@ -301,6 +299,9 @@ void LoadSettings(const WCHAR *ini, Settings *s) {
 
     s->monitor = ReadInt(ini, L"Capture", L"Monitor", s->monitor);
     s->cursor = ReadBool(ini, L"Capture", L"Cursor", s->cursor);
+    s->captureMode = ReadInt(ini, L"Capture", L"Mode", s->captureMode);
+    ReadStr(ini, L"Capture", L"WindowExe", s->windowExe, MAX_PATH);
+    ReadStr(ini, L"Capture", L"WindowTitle", s->windowTitle, 256);
 
     s->sysAudio = ReadBool(ini, L"Audio", L"System", s->sysAudio);
     s->sysVolume = ReadInt(ini, L"Audio", L"SystemVolume", s->sysVolume);
@@ -320,14 +321,12 @@ void LoadSettings(const WCHAR *ini, Settings *s) {
 
     ReadStr(ini, L"Output", L"Folder", s->outDir, MAX_PATH);
     ReadStr(ini, L"Output", L"Pattern", s->namePattern, 128);
-    s->autoVertical = ReadBool(ini, L"Output", L"AutoVertical", s->autoVertical);
-    s->verticalCrop = ReadInt(ini, L"Output", L"VerticalCrop", s->verticalCrop);
-    s->verticalHeight = ReadInt(ini, L"Output", L"VerticalHeight", s->verticalHeight);
 
     s->sounds = ReadBool(ini, L"General", L"Sounds", s->sounds);
     s->notifications = ReadBool(ini, L"General", L"Notifications", s->notifications);
     s->recDot = ReadBool(ini, L"General", L"RecDot", s->recDot);
     s->startWithWindows = ReadBool(ini, L"General", L"StartWithWindows", s->startWithWindows);
+    s->perfLog = ReadBool(ini, L"General", L"PerfLog", s->perfLog);
     ClampSettings(s);
 }
 
@@ -356,6 +355,9 @@ bool SaveSettings(const WCHAR *ini, const Settings *s) {
     ok &= W(ini, L"Video", L"Encoder", s->encoder);
     ok &= WI(ini, L"Capture", L"Monitor", s->monitor);
     ok &= WI(ini, L"Capture", L"Cursor", s->cursor);
+    ok &= WI(ini, L"Capture", L"Mode", s->captureMode);
+    ok &= W(ini, L"Capture", L"WindowExe", s->windowExe);
+    ok &= W(ini, L"Capture", L"WindowTitle", s->windowTitle);
     ok &= WI(ini, L"Audio", L"System", s->sysAudio);
     ok &= WI(ini, L"Audio", L"SystemVolume", s->sysVolume);
     ok &= WI(ini, L"Audio", L"Mic", s->mic);
@@ -371,12 +373,10 @@ bool SaveSettings(const WCHAR *ini, const Settings *s) {
     ok &= WI(ini, L"Replay", L"Seconds", s->replaySeconds);
     ok &= W(ini, L"Output", L"Folder", s->outDir);
     ok &= W(ini, L"Output", L"Pattern", s->namePattern);
-    ok &= WI(ini, L"Output", L"AutoVertical", s->autoVertical);
-    ok &= WI(ini, L"Output", L"VerticalCrop", s->verticalCrop);
-    ok &= WI(ini, L"Output", L"VerticalHeight", s->verticalHeight);
     ok &= WI(ini, L"General", L"Sounds", s->sounds);
     ok &= WI(ini, L"General", L"Notifications", s->notifications);
     ok &= WI(ini, L"General", L"RecDot", s->recDot);
     ok &= WI(ini, L"General", L"StartWithWindows", s->startWithWindows);
+    ok &= WI(ini, L"General", L"PerfLog", s->perfLog);
     return ok;
 }

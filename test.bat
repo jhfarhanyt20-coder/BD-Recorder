@@ -1,5 +1,6 @@
 @echo off
-rem Builds and runs the unit tests for the pure parts (exit code 0 = passed).
+rem Builds and runs the unit tests for the pure parts (exit code 0 = passed):
+rem   settings / presets / tier detection / hotkeys / file names / letterbox math / SPS-PPS, and the replay ring buffer.
 setlocal
 cd /d "%~dp0"
 where cl >nul 2>nul && goto :ready
@@ -13,4 +14,6 @@ where cl >nul 2>nul || call "C:\Program Files (x86)\Microsoft Visual Studio\18\B
 :ready
 if not exist build\tobj mkdir build\tobj
 cl /nologo /O1 /W3 /std:c++17 /utf-8 /DUNICODE /D_UNICODE /D_CRT_SECURE_NO_WARNINGS /Fobuild\tobj\ tests\settings_test.cpp src\settings\settings.cpp src\encoder\h264_util.cpp /Fe:build\settings_test.exe /link /SUBSYSTEM:CONSOLE user32.lib >nul || exit /b 1
-build\settings_test.exe
+build\settings_test.exe || exit /b 1
+cl /nologo /O1 /W3 /std:c++17 /utf-8 /DUNICODE /D_UNICODE /Fobuild\tobj\ tests\replay_test.cpp /Fe:build\replay_test.exe /link /SUBSYSTEM:CONSOLE >nul || exit /b 1
+build\replay_test.exe

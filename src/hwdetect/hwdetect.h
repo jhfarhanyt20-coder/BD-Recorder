@@ -18,6 +18,8 @@ struct MonitorTarget {
 /* index counts outputs across all GPUs, in DXGI order (the primary monitor is normally 0). */
 HRESULT FindMonitor(int index, MonitorTarget *m);
 int CountMonitors();
+/* index of the output that shows this monitor, -1 if none */
+int FindMonitorIndex(HMONITOR hm);
 
 GpuVendor VendorFromId(UINT vendorId);
 

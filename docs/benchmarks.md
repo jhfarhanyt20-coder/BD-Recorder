@@ -1,23 +1,51 @@
 # BD Recorder – measurements
 
 All numbers are measured on the target PC (i5-4570, HD Graphics 4600, Windows 10 21H2, 1366×768 @ 60 Hz).
-Nothing here is estimated. Tools: `build\bdrec-cli.exe` (engine + CPU meter) and `build\mp4_verify.exe` (file check).
+Nothing here is estimated. Tools: `build\bdrec-cli.exe` (engine + CPU meter), `build\mp4_verify.exe` (file check),
+`build\avsync_flash.exe` (A/V sync signal).
 
-## M1 – video engine, desktop only (no game running)
+## Video engine, desktop only (no game running)
 
 Desktop Duplication → ID3D11VideoProcessor (NV12, GPU) → Intel Quick Sync H.264 (D3D11 textures, no readback) → MP4.
 
-| Test | Output | Frames | FPS in file | Timestamp gaps | Dropped | Keyframes | Bitrate | BD Recorder CPU (whole CPU, Task Manager style) |
+| Test | Output | Frames | FPS in file | Timestamp gaps | Dropped | Keyframes | Bitrate | BD Recorder CPU (whole CPU) |
 |---|---|---|---|---|---|---|---|---|
-| Auto preset (= Low here), 15 s, video playing on screen | 1280×720 @ 60, VBR 7.5 Mbps | 903 | 60.00 | 0 | 0 | every 120 frames (2 s) | 6.39 Mbps | **0.18 %** |
-| Custom native CQP 23, 10 s, mostly still desktop | 1366×768 @ 60 | 601 | 60.00 | 0 | 0 | every 120 frames | 0.69 Mbps | **1.56 %** (10 s run, includes start-up) |
+| Auto preset (= Low here), 15 s, video playing, no audio | 1280×720 @ 60, VBR 7.5 Mbps | 903 | 60.00 | 0 | 0 | every 120 frames (2 s) | 6.39 Mbps | **0.18 %** |
+| Custom native CQP 23, 10 s, still desktop, no audio | 1366×768 @ 60 | 601 | 60.00 | 0 | 0 | every 120 frames | 0.69 Mbps | 1.56 % (includes start-up) |
+| Auto + PC sound, 12 s | 1280×720 @ 60 + AAC | 720 | 60.00 | 0 | 0 | every 120 frames | – | **0.29 %** |
+| Auto + PC sound, A/V sync test, 23 s | 1280×720 @ 60 + AAC | 1381 | 60.00 | 0 | 0 | every 120 frames | – | 0.75–1.05 % |
 
-- Max encoder input queue: 5 (of 16) at 720p, 3 at native. No frame was dropped.
-- Repeated frames are expected: when the screen does not change, the last image is sent again with a new timestamp (constant 60 FPS file).
-- A frame from each file was decoded and checked by eye: correct colours (BT.709 limited range), correct scaling, sharp text at native size.
+- Repeated frames are expected: when the screen does not change, the last image is sent again (constant 60 FPS file).
+- Frames decoded and checked by eye: correct colours (BT.709 limited range), correct scaling, sharp text,
+  mouse pointer drawn.
+
+## A/V sync
+
+`avsync_flash 20` flashes a white square and plays a 1 kHz beep at the same moment once a second; the recording is
+then analysed by `mp4_verify --sync` (white-flash detection on the video, Goertzel 1 kHz detector on the audio).
+
+| Run | Pairs | Average | Range |
+|---|---|---|---|
+| Timeline-placed audio (QPC timestamps from WASAPI) | 15 | **+8 ms** | −28 … +22 ms |
+
++ means the sound comes slightly after the picture. The video side is quantised to 16.7 ms frames, so ±17 ms
+is the measurement's own resolution. Target was ±40 ms: met.
+(An earlier version placed audio by arrival time and measured about −36 ms; fixed.)
+
+## App (tray, hotkeys)
+
+| Check | Result |
+|---|---|
+| Alt+F9 record 5.8 s → stop | MP4 348 frames, 60.00 FPS, 0 gaps, sound present |
+| Instant Replay on, Alt+F10 after ~8 s | MP4 7.8 s, 470 frames, 60.00 FPS, 0 gaps, starts on a keyframe, sound present |
+| Alt+F12 | PNG of the monitor (with pointer) |
+| Install / uninstall (silent) | files, shortcuts, Run key, uninstall entry created and fully removed; recordings kept |
+| App size | BDRecorder.exe 501 KB, BD-Recorder-Setup.exe 691 KB |
 
 ## Still to measure (needs the game)
 
 - BlueStacks + Free Fire: 5 min without recording vs 5 min recording – average FPS, 1 % lows, BD Recorder CPU %.
-- GPU cost: the HD 4600 renders the game and also runs capture, scaling and the encoder, so some FPS loss is expected. It will be reported as measured.
-- Average FPS / 1 % lows need a frame-time logger (e.g. Intel PresentMon); until one is approved, only BlueStacks' own FPS counter can be read.
+  The app's **Performance log** (General tab) writes CPU / GPU 3D / GPU encode / own GPU / dropped frames every 2 s
+  to `%APPDATA%\BD Recorder\perf.log` during that test.
+- Average FPS and 1 % lows need a frame-time logger (e.g. Intel PresentMon); not installed without permission.
+  Until then, BlueStacks' own FPS counter is the reference.

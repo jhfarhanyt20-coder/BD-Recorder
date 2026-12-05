@@ -54,6 +54,17 @@ HRESULT FindMonitor(int index, MonitorTarget *m) {
     return hr;
 }
 
+int FindMonitorIndex(HMONITOR hm) {
+    int n = CountMonitors();
+    for (int i = 0; i < n; i++) {
+        MonitorTarget m;
+        if (FAILED(EnumOutputs(i, &m, nullptr))) break;
+        DXGI_OUTPUT_DESC od;
+        if (SUCCEEDED(m.output->GetDesc(&od)) && od.Monitor == hm) return i;
+    }
+    return -1;
+}
+
 int CountMonitors() {
     int n = 0;
     EnumOutputs(-1, nullptr, &n);

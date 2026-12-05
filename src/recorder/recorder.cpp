@@ -3,6 +3,10 @@
 #include <avrt.h>
 #include <evr.h>
 #include <mferror.h>
+#include <stdlib.h>
+
+static void RingAddRef(void *o) { static_cast<IUnknown *>(o)->AddRef(); }
+static void RingRelease(void *o) { static_cast<IUnknown *>(o)->Release(); }
 
 Recorder::Recorder() {
     slotFree_.rec = this;
@@ -28,16 +32,25 @@ STDMETHODIMP Recorder::SlotFree::Invoke(IMFAsyncResult *res) {
     return S_OK;
 }
 
-HRESULT Recorder::Start(const RecordOptions &o) {
-    if (thread_) return E_UNEXPECTED;
+/* ================================================================ start / stop */
+
+HRESULT Recorder::Start(const EngineOptions &o) {
+    if (vthread_) return E_UNEXPECTED;
     opt_ = o;
     ZeroMemory(&st_, sizeof(st_));
-    failed_ = writerFailed_ = 0;
+    failed_ = sourceLost_ = 0;
+    micMuted_ = o.micMuted;
+    HRESULT hr;
 
-    HRESULT hr = FindMonitor(o.monitor, &mon_);
+    /* The device lives on the GPU that shows the picture (Desktop Duplication needs it). */
+    int monitor = o.monitor;
+    if (o.window) {
+        HMONITOR hm = MonitorFromWindow(o.window, MONITOR_DEFAULTTOPRIMARY);
+        int idx = FindMonitorIndex(hm);
+        if (idx >= 0) monitor = idx;
+    }
+    hr = FindMonitor(monitor, &mon_);
     if (FAILED(hr)) { LogF("No monitor to capture (hr=0x%08lX)", (unsigned long)hr); return hr; }
-
-    /* The device lives on the GPU that owns the monitor: Desktop Duplication needs that. */
     D3D_FEATURE_LEVEL fl;
     hr = D3D11CreateDevice(mon_.adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr,
                            D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT, nullptr, 0,
@@ -49,16 +62,30 @@ HRESULT Recorder::Start(const RecordOptions &o) {
     if (SUCCEEDED(hr)) hr = mgr_->ResetDevice(dev_.Get(), mgrToken_);
     if (FAILED(hr)) { LogF("DXGI device manager failed: hr=0x%08lX", (unsigned long)hr); Cleanup(); return hr; }
 
-    hr = cap_.Start(dev_.Get(), mon_.output.Get());
-    if (FAILED(hr)) { LogF("Desktop Duplication failed: hr=0x%08lX", (unsigned long)hr); Cleanup(); return hr; }
+    /* capture source and its size */
+    int srcW = 0, srcH = 0;
+    if (o.window) {
+        hr = wgc_.Start(dev_.Get(), o.window, o.cursor);
+        if (FAILED(hr)) { Cleanup(); return hr; }
+        wgc_.Size(&srcW, &srcH);
+        cap_ = &wgc_;
+    } else {
+        hr = dup_.Start(dev_.Get(), mon_.output.Get());
+        if (FAILED(hr)) { LogF("Screen capture failed: hr=0x%08lX", (unsigned long)hr); Cleanup(); return hr; }
+        srcW = dup_.Width();
+        srcH = dup_.Height();
+        cap_ = &dup_;
+    }
+    if (srcW < 64 || srcH < 64) { LogF("Capture source too small (%dx%d)", srcW, srcH); Cleanup(); return E_INVALIDARG; }
 
     int outW, outH;
-    OutputSize(cap_.Width(), cap_.Height(), o.video.height, &outW, &outH);
+    OutputSize(srcW, srcH, o.video.height, &outW, &outH);
     fps_ = o.video.fps;
-    hr = conv_.Init(dev_.Get(), cap_.Width(), cap_.Height(), outW, outH, fps_, 6);
+    /* the pointer is drawn by us only for monitor capture; Windows draws it in window capture */
+    hr = conv_.Init(dev_.Get(), srcW, srcH, outW, outH, fps_, 6, o.cursor && !o.window);
     if (FAILED(hr)) { LogF("GPU converter failed: hr=0x%08lX", (unsigned long)hr); Cleanup(); return hr; }
 
-    /* encoder: the one named in settings, else the first hardware encoder of this GPU */
+    /* encoder: the one chosen in settings, else the first hardware encoder of this GPU */
     IMFActivate **list = nullptr;
     UINT32 n = 0;
     FindH264Encoders(mon_.adapterDesc.AdapterLuid, true, &list, &n);
@@ -72,7 +99,7 @@ HRESULT Recorder::Start(const RecordOptions &o) {
     if (pick) EncoderName(pick, st_.encoder, 128);
     EncoderParams ep = { conv_.OutW(), conv_.OutH(), fps_, o.video.rc, o.video.bitrateKbps, o.video.qp,
                          o.video.keyframeSec, o.video.qualityVsSpeed };
-    hr = pick ? enc_.Init(pick, mgr_.Get(), ep, &Recorder::OnPacket, this) : MF_E_TOPO_CODEC_NOT_FOUND;
+    hr = pick ? enc_.Init(pick, mgr_.Get(), ep, &Recorder::OnVideoPacket, this) : MF_E_TOPO_CODEC_NOT_FOUND;
     for (UINT32 i = 0; i < n; i++) list[i]->Release();
     CoTaskMemFree(list);
     if (FAILED(hr)) {
@@ -81,20 +108,70 @@ HRESULT Recorder::Start(const RecordOptions &o) {
         return hr;
     }
 
+    /* audio: AAC, if any source is on */
+    audioOn_ = o.sysAudio || o.mic;
+    if (audioOn_) {
+        hr = aac_.Init(&Recorder::OnAudioPacket, this);
+        if (SUCCEEDED(hr)) hr = aac_.GetOutputType(&atype_);
+        if (FAILED(hr)) { LogF("AAC encoder failed (hr=0x%08lX): recording without sound", (unsigned long)hr); audioOn_ = false; aac_.Shutdown(); atype_.Reset(); }
+    }
+
+    SetReplay(o.replaySeconds);
     st_.outW = conv_.OutW();
     st_.outH = conv_.OutH();
     st_.fps = fps_;
-    LogF("Recording %dx%d -> %dx%d @ %d fps, %ls, %s %d kbps, to %ls", cap_.Width(), cap_.Height(), st_.outW, st_.outH,
-         fps_, st_.encoder, o.video.rc == RC_CBR ? "CBR" : o.video.rc == RC_CQP ? "CQP" : "VBR",
-         o.video.rc == RC_CQP ? o.video.qp : o.video.bitrateKbps, o.path);
+    st_.audio = audioOn_;
+    LogF("Engine on: %s %dx%d -> %dx%d @ %d fps, %ls, %s %d, audio %s, replay %d s", o.window ? "window" : "monitor",
+         srcW, srcH, st_.outW, st_.outH, fps_, st_.encoder,
+         o.video.rc == RC_CBR ? "CBR kbps" : o.video.rc == RC_CQP ? "CQP" : "VBR kbps",
+         o.video.rc == RC_CQP ? o.video.qp : o.video.bitrateKbps, audioOn_ ? "on" : "off", o.replaySeconds);
 
     stop_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    thread_ = CreateThread(nullptr, 0, &Recorder::ThreadMain, this, 0, nullptr);
-    if (!thread_) { Cleanup(); return HRESULT_FROM_WIN32(GetLastError()); }
+    QueryPerformanceFrequency(&qpcFreq_);
+    QueryPerformanceCounter(&qpcStart_);
+    vthread_ = CreateThread(nullptr, 0, &Recorder::VideoMain, this, 0, nullptr);
+    if (audioOn_) athread_ = CreateThread(nullptr, 0, &Recorder::AudioMain, this, 0, nullptr);
+    if (!vthread_) { Stop(); return E_FAIL; }
     return S_OK;
 }
 
-DWORD WINAPI Recorder::ThreadMain(void *p) {
+HRESULT Recorder::Stop() {
+    if (!vthread_ && !dev_) return S_OK;
+    if (stop_) SetEvent(stop_);
+    if (vthread_) { WaitForSingleObject(vthread_, INFINITE); CloseHandle(vthread_); vthread_ = nullptr; }
+    if (athread_) { WaitForSingleObject(athread_, INFINITE); CloseHandle(athread_); athread_ = nullptr; }
+    HRESULT hr = enc_.Finish(5000);   /* last video packets still reach the file */
+    StopFile();
+    Cleanup();
+    RecStats s;
+    GetStats(&s);
+    LogF("Engine off: %lld frames (%lld new, %lld repeated), %lld dropped, %lld late ticks",
+         s.ticks, s.newFrames, s.repeats, s.dropped, s.late);
+    return hr;
+}
+
+void Recorder::Cleanup() {
+    enc_.Shutdown();
+    aac_.Shutdown();
+    if (cap_) cap_->Stop();
+    cap_ = nullptr;
+    conv_.Shutdown();
+    AcquireSRWLockExclusive(&route_);
+    ring_.Clear();
+    replayOn_ = false;
+    while (preCount_ > 0) { pre_[preHead_]->Release(); pre_[preHead_] = nullptr; preHead_ = (preHead_ + 1) % kPre; preCount_--; }
+    vtype_.Reset();
+    atype_.Reset();
+    ReleaseSRWLockExclusive(&route_);
+    mgr_.Reset();
+    dev_.Reset();
+    mon_ = MonitorTarget();
+    if (stop_) { CloseHandle(stop_); stop_ = nullptr; }
+}
+
+/* ================================================================ video thread */
+
+DWORD WINAPI Recorder::VideoMain(void *p) {
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     static_cast<Recorder *>(p)->CaptureLoop();
     CoUninitialize();
@@ -102,34 +179,30 @@ DWORD WINAPI Recorder::ThreadMain(void *p) {
 }
 
 IMFSample *Recorder::MakeSample(int slot, LONGLONG time, LONGLONG dur) {
-    static LONG logged = 0;
     ComPtr<IMFMediaBuffer> buf;
     ComPtr<IMFSample> s;
     ComPtr<IMFTrackedSample> tr;
-    const char *step = "MFCreateDXGISurfaceBuffer";
     HRESULT hr = MFCreateDXGISurfaceBuffer(__uuidof(ID3D11Texture2D), conv_.Tex(slot), 0, FALSE, &buf);
     if (SUCCEEDED(hr)) {
         ComPtr<IMF2DBuffer> b2;
         DWORD len = 0;
         if (SUCCEEDED(buf.As(&b2)) && SUCCEEDED(b2->GetContiguousLength(&len))) buf->SetCurrentLength(len);
-        step = "MFCreateVideoSampleFromSurface";
         hr = MFCreateVideoSampleFromSurface(nullptr, &s);
     }
     if (SUCCEEDED(hr)) {
         s->AddBuffer(buf.Get());
         s->SetSampleTime(time);
         s->SetSampleDuration(dur);
-        step = "IMFTrackedSample";
         hr = s.As(&tr);
     }
     if (SUCCEEDED(hr)) {
         conv_.Ref(slot);
-        step = "SetAllocator";
         hr = tr->SetAllocator(&slotFree_, &tokens_[slot]);
         if (FAILED(hr)) conv_.Unref(slot);
     }
     if (FAILED(hr)) {
-        if (InterlockedExchange(&logged, 1) == 0) LogF("Sample setup failed at %s: hr=0x%08lX", step, (unsigned long)hr);
+        static LONG logged = 0;
+        if (InterlockedExchange(&logged, 1) == 0) LogF("Frame sample setup failed: hr=0x%08lX", (unsigned long)hr);
         return nullptr;
     }
     return s.Detach();
@@ -140,29 +213,27 @@ void Recorder::CaptureLoop() {
     HANDLE mmcss = AvSetMmThreadCharacteristicsW(L"Capture", &task);
     HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
     if (!timer) timer = CreateWaitableTimerW(nullptr, FALSE, nullptr);   /* Windows before 10 1803 */
-
-    LARGE_INTEGER freq, start, now;
-    QueryPerformanceFrequency(&freq);
-    QueryPerformanceCounter(&start);
-    const LONGLONG fps = fps_;
+    const LONGLONG fps = fps_, freq = qpcFreq_.QuadPart, start = qpcStart_.QuadPart;
     LONGLONG i = 0;
     int last = -1;
     bool capOk = true;
     ULONGLONG lastRetry = 0;
     HANDLE waits[2] = { stop_, timer };
+    const bool dupMode = cap_ == &dup_;
 
     for (;;) {
-        LONGLONG due = start.QuadPart + i * freq.QuadPart / fps;
+        LONGLONG due = start + i * freq / fps;
+        LARGE_INTEGER now;
         QueryPerformanceCounter(&now);
         if (due > now.QuadPart) {
             LARGE_INTEGER rel;
-            rel.QuadPart = -((due - now.QuadPart) * 10000000 / freq.QuadPart);
+            rel.QuadPart = -((due - now.QuadPart) * 10000000 / freq);
             if (rel.QuadPart == 0) rel.QuadPart = -1;
             SetWaitableTimer(timer, &rel, 0, nullptr, nullptr, FALSE);
             if (WaitForMultipleObjects(2, waits, FALSE, INFINITE) == WAIT_OBJECT_0) break;
         } else {
             if (WaitForSingleObject(stop_, 0) == WAIT_OBJECT_0) break;
-            LONGLONG behind = (now.QuadPart - due) * fps / freq.QuadPart;
+            LONGLONG behind = (now.QuadPart - due) * fps / freq;
             if (behind >= 2) {   /* woke far too late (system stall): skip, don't burst */
                 AcquireSRWLockExclusive(&statLock_);
                 st_.late += behind;
@@ -174,25 +245,36 @@ void Recorder::CaptureLoop() {
         bool fresh = false, drop = false;
         if (capOk) {
             ID3D11Texture2D *tex = nullptr;
-            HRESULT hr = cap_.Next(&tex);
+            int w = 0, h = 0;
+            HRESULT hr = cap_->Next(&tex, &w, &h);
+            bool ptrMoved = false;
+            if (dupMode && conv_.CursorActive()) {
+                BYTE *shape;
+                int sw, sh;
+                if (dup_.TakePointerShape(&shape, &sw, &sh)) conv_.SetPointerShape(shape, sw, sh);
+                ptrMoved = dup_.PointerChanged();
+                conv_.SetPointer(dup_.PointerVisible(), dup_.PointerPos());
+            }
+            int s = -2;
             if (hr == S_OK) {
-                int s = conv_.Convert(tex);
+                s = conv_.Convert(tex, w, h);
                 tex->Release();
-                cap_.Done();
-                if (s >= 0) { if (last >= 0) conv_.Unref(last); last = s; fresh = true; }
-                else drop = true;
+                cap_->Done();
+            } else if (hr == S_FALSE && ptrMoved) {
+                s = conv_.Recompose();   /* only the pointer moved: redraw it over the last image */
             } else if (FAILED(hr)) {
-                LogF("Capture lost (hr=0x%08lX), retrying", (unsigned long)hr);
-                cap_.Stop();
+                if (cap_->Ended()) {
+                    if (!sourceLost_) LogF("The captured window was closed");
+                    InterlockedExchange(&sourceLost_, 1);
+                } else LogF("Capture lost (hr=0x%08lX), retrying", (unsigned long)hr);
+                cap_->Stop();
                 capOk = false;
             }
-        } else if (GetTickCount64() - lastRetry > 250) {
+            if (s >= 0) { if (last >= 0) conv_.Unref(last); last = s; fresh = true; }
+            else if (s == -1) drop = true;
+        } else if (!sourceLost_ && GetTickCount64() - lastRetry > 250) {
             lastRetry = GetTickCount64();
-            if (SUCCEEDED(cap_.Start(dev_.Get(), mon_.output.Get()))) {
-                capOk = true;
-                LogF("Capture back: %dx%d", cap_.Width(), cap_.Height());
-                conv_.SetInput(cap_.Width(), cap_.Height());
-            }
+            if (SUCCEEDED(cap_->Restart())) { capOk = true; LogF("Capture back"); }
         }
 
         if (last >= 0) {
@@ -208,75 +290,262 @@ void Recorder::CaptureLoop() {
             if (q > st_.maxQueue) st_.maxQueue = q;
             ReleaseSRWLockExclusive(&statLock_);
         }
-        if (enc_.Failed() || writerFailed_) { InterlockedExchange(&failed_, 1); break; }
+        if (enc_.Failed()) { InterlockedExchange(&failed_, 1); break; }
         i++;
     }
     if (last >= 0) conv_.Unref(last);
-    cap_.Stop();
     if (timer) CloseHandle(timer);
     if (mmcss) AvRevertMmThreadCharacteristics(mmcss);
 }
 
-void Recorder::OnPacket(void *ctx, IMFSample *s) { static_cast<Recorder *>(ctx)->HandlePacket(s); }
+/* ================================================================ audio thread */
 
-void Recorder::HandlePacket(IMFSample *s) {
-    DWORD total = 0;
-    s->GetTotalLength(&total);
-    AcquireSRWLockExclusive(&statLock_);
-    st_.packets++;
-    st_.bytes += total;
-    ReleaseSRWLockExclusive(&statLock_);
-    if (writerFailed_) return;
+DWORD WINAPI Recorder::AudioMain(void *p) {
+    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    static_cast<Recorder *>(p)->AudioLoop();
+    CoUninitialize();
+    return 0;
+}
 
-    if (!mp4_.IsOpen()) {
-        if (!MFGetAttributeUINT32(s, MFSampleExtension_CleanPoint, FALSE)) return;   /* start on a keyframe */
-        ComPtr<IMFMediaType> t;
-        if (FAILED(enc_.GetOutputType(&t))) { InterlockedExchange(&writerFailed_, 1); return; }
-        UINT32 seqLen = 0;
-        if (FAILED(t->GetBlobSize(MF_MT_MPEG_SEQUENCE_HEADER, &seqLen)) || seqLen == 0) {
-            /* encoder did not put SPS/PPS on the type: take them from the keyframe */
-            ComPtr<IMFMediaBuffer> b;
-            BYTE *p = nullptr;
-            DWORD n = 0;
-            if (SUCCEEDED(s->ConvertToContiguousBuffer(&b)) && SUCCEEDED(b->Lock(&p, nullptr, &n))) {
-                uint8_t seq[512];
-                size_t sl = ExtractSpsPps(p, n, seq, sizeof(seq));
-                b->Unlock();
-                if (sl) t->SetBlob(MF_MT_MPEG_SEQUENCE_HEADER, seq, (UINT32)sl);
+void Recorder::AudioLoop() {
+    DWORD task = 0;
+    HANDLE mmcss = AvSetMmThreadCharacteristicsW(L"Audio", &task);
+    const LONGLONG freq = qpcFreq_.QuadPart, start = qpcStart_.QuadPart;
+    /* timeline zero in the 100 ns QPC units WASAPI stamps its packets with */
+    const LONGLONG start100 = (start / freq) * 10000000 + (start % freq) * 10000000 / freq;
+    AudioSource *sys = opt_.sysAudio ? new AudioSource() : nullptr;
+    AudioSource *mic = opt_.mic ? new AudioSource() : nullptr;
+    if (sys && FAILED(sys->Start(true, nullptr, start100))) LogF("System sound capture not available right now");
+    if (mic && FAILED(mic->Start(false, opt_.micDevice, start100))) LogF("Microphone not available right now");
+
+    HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+    if (!timer) timer = CreateWaitableTimerW(nullptr, FALSE, nullptr);
+    LARGE_INTEGER due;
+    due.QuadPart = -100000;   /* 10 ms */
+    SetWaitableTimer(timer, &due, 10, nullptr, nullptr, FALSE);
+    HANDLE waits[2] = { stop_, timer };
+
+    const int kDelay = kAudioRate * 80 / 1000;   /* mix 80 ms behind "now": every device has delivered by then */
+    const int kMax = 4800;
+    static float mix[kMax * 2], tmp[kMax * 2];
+    static short pcm[kMax * 2];
+    const float sysGain = opt_.sysVolume / 100.0f, micGain = opt_.micVolume / 100.0f;
+    LONGLONG produced = 0;
+    ULONGLONG lastRetry = GetTickCount64();
+
+    for (;;) {
+        DWORD w = WaitForMultipleObjects(2, waits, FALSE, 50);
+        if (w == WAIT_OBJECT_0) break;
+        if (sys && !sys->Poll() && GetTickCount64() - lastRetry > 2000) { lastRetry = GetTickCount64(); sys->Start(true, nullptr, start100); }
+        if (mic && !mic->Poll() && GetTickCount64() - lastRetry > 2000) { lastRetry = GetTickCount64(); mic->Start(false, opt_.micDevice, start100); }
+        LARGE_INTEGER now;
+        QueryPerformanceCounter(&now);
+        LONGLONG target = (now.QuadPart - start) * kAudioRate / freq - kDelay;
+        while (target - produced > 0) {
+            int n = (int)(target - produced > kMax ? kMax : target - produced);
+            for (int k = 0; k < n * 2; k++) mix[k] = 0;
+            AudioSource *src[2] = { sys, mic };
+            float gain[2] = { sysGain, micMuted_ ? 0.0f : micGain };
+            for (int j = 0; j < 2; j++) {
+                if (!src[j]) continue;
+                src[j]->Read(tmp, produced, n);
+                for (int k = 0; k < n * 2; k++) mix[k] += tmp[k] * gain[j];
             }
+            for (int k = 0; k < n * 2; k++) {
+                float v = mix[k];
+                v = v > 1.0f ? 1.0f : v < -1.0f ? -1.0f : v;
+                pcm[k] = (short)(v * 32767.0f);
+            }
+            aac_.Encode(pcm, n, produced * 10000000 / kAudioRate);
+            produced += n;
         }
-        if (FAILED(mp4_.Open(opt_.path, t.Get()))) { InterlockedExchange(&writerFailed_, 1); return; }
     }
-    HRESULT hr = mp4_.WriteVideo(s);
-    if (FAILED(hr)) { LogF("MP4 write failed: hr=0x%08lX", (unsigned long)hr); InterlockedExchange(&writerFailed_, 1); }
+    aac_.Flush();
+    delete sys;
+    delete mic;
+    if (timer) CloseHandle(timer);
+    if (mmcss) AvRevertMmThreadCharacteristics(mmcss);
+}
+
+/* ================================================================ packets */
+
+void Recorder::OnVideoPacket(void *ctx, IMFSample *s) { static_cast<Recorder *>(ctx)->Route(true, s); }
+void Recorder::OnAudioPacket(void *ctx, IMFSample *s) { static_cast<Recorder *>(ctx)->Route(false, s); }
+
+void Recorder::WriteLocked(bool video, IMFSample *s, LONGLONG t) {
+    IMFSample *c = CloneSample(s, t - fileBase_);
+    if (!c) return;
+    HRESULT hr = file_->Write(video, c);
+    c->Release();
+    if (FAILED(hr)) LogF("MP4 write failed: hr=0x%08lX", (unsigned long)hr);
+    DWORD n = 0;
+    s->GetTotalLength(&n);
+    fileBytes_ += n;
+    if (video && t > fileLast_) fileLast_ = t;
+}
+
+bool Recorder::OpenFileLocked(LONGLONG base) {
+    Mp4Writer *w = new Mp4Writer();
+    if (FAILED(w->Open(filePath_, vtype_.Get(), atype_.Get()))) {
+        delete w;
+        filePending_ = false;
+        InterlockedExchange(&failed_, 1);
+        return false;
+    }
+    file_ = w;
+    filePending_ = false;
+    fileBase_ = fileLast_ = base;
+    fileBytes_ = 0;
+    /* audio that arrived just before the first keyframe was encoded */
+    for (int i = 0; i < preCount_; i++) {
+        int k = (preHead_ + i) % kPre;
+        if (preT_[k] >= base) WriteLocked(false, pre_[k], preT_[k]);
+    }
+    return true;
+}
+
+void Recorder::Route(bool video, IMFSample *s) {
+    LONGLONG t = 0;
+    s->GetSampleTime(&t);
+    DWORD bytes = 0;
+    s->GetTotalLength(&bytes);
+    bool key = video && MFGetAttributeUINT32(s, MFSampleExtension_CleanPoint, FALSE);
+    if (video) {
+        AcquireSRWLockExclusive(&statLock_);
+        st_.packets++;
+        st_.bytes += bytes;
+        ReleaseSRWLockExclusive(&statLock_);
+    }
+
+    AcquireSRWLockExclusive(&route_);
+    if (video && !vtype_ && key) {
+        /* the H.264 type with SPS/PPS, needed to start any MP4 */
+        ComPtr<IMFMediaType> cur, t2;
+        if (SUCCEEDED(enc_.GetOutputType(&cur)) && SUCCEEDED(MFCreateMediaType(&t2)) && SUCCEEDED(cur->CopyAllItems(t2.Get()))) {
+            UINT32 seqLen = 0;
+            if (FAILED(t2->GetBlobSize(MF_MT_MPEG_SEQUENCE_HEADER, &seqLen)) || seqLen == 0) {
+                ComPtr<IMFMediaBuffer> b;
+                BYTE *p = nullptr;
+                DWORD n = 0;
+                if (SUCCEEDED(s->ConvertToContiguousBuffer(&b)) && SUCCEEDED(b->Lock(&p, nullptr, &n))) {
+                    uint8_t seq[512];
+                    size_t sl = ExtractSpsPps(p, n, seq, sizeof(seq));
+                    b->Unlock();
+                    if (sl) t2->SetBlob(MF_MT_MPEG_SEQUENCE_HEADER, seq, (UINT32)sl);
+                }
+            }
+            vtype_ = t2;
+        }
+    }
+    if (video && !vtype_) { ReleaseSRWLockExclusive(&route_); return; }   /* nothing usable before the first keyframe */
+
+    if (replayOn_) {
+        RingEntry e = { s, t, video, key, bytes };
+        ring_.Push(e);
+    }
+    if (!video) {
+        if (preCount_ == kPre) { pre_[preHead_]->Release(); pre_[preHead_] = nullptr; preHead_ = (preHead_ + 1) % kPre; preCount_--; }
+        int k = (preHead_ + preCount_) % kPre;
+        s->AddRef();
+        pre_[k] = s;
+        preT_[k] = t;
+        preCount_++;
+    }
+    if (filePending_ && key) OpenFileLocked(t);
+    else if (file_ && t >= fileBase_) WriteLocked(video, s, t);
+    ReleaseSRWLockExclusive(&route_);
+}
+
+/* ================================================================ file / replay */
+
+HRESULT Recorder::StartFile(const WCHAR *path) {
+    if (!vthread_) return E_UNEXPECTED;
+    AcquireSRWLockExclusive(&route_);
+    if (file_ || filePending_) { ReleaseSRWLockExclusive(&route_); return E_UNEXPECTED; }
+    wcsncpy_s(filePath_, path, _TRUNCATE);
+    filePending_ = true;
+    fileBytes_ = 0;
+    ReleaseSRWLockExclusive(&route_);
+    enc_.ForceKeyframe();
+    LogF("Recording to %ls", path);
+    return S_OK;
+}
+
+HRESULT Recorder::StopFile() {
+    AcquireSRWLockExclusive(&route_);
+    filePending_ = false;
+    Mp4Writer *w = file_;
+    file_ = nullptr;
+    double secs = (fileLast_ - fileBase_) / 1e7;
+    LONG64 bytes = fileBytes_;
+    ReleaseSRWLockExclusive(&route_);
+    if (!w) return S_FALSE;
+    HRESULT hr = w->Close();
+    delete w;
+    LogF("Saved %.1f s, %.1f MB", secs, bytes / 1048576.0);
+    return hr;
+}
+
+bool Recorder::FileActive() {
+    AcquireSRWLockShared(&route_);
+    bool a = file_ || filePending_;
+    ReleaseSRWLockShared(&route_);
+    return a;
+}
+
+void Recorder::SetReplay(int seconds) {
+    AcquireSRWLockExclusive(&route_);
+    if (seconds <= 0) {
+        ring_.Clear();
+        replayOn_ = false;
+    } else {
+        int need = ReplayCapacity(opt_.video.fps, seconds, opt_.video.keyframeSec);
+        if (need > ringCap_) {
+            if (ring_.Init(need, RingAddRef, RingRelease)) ringCap_ = need;
+        }
+        ring_.SetSeconds(seconds);
+        replayOn_ = ringCap_ > 0;
+    }
+    ReleaseSRWLockExclusive(&route_);
+}
+
+HRESULT Recorder::SaveReplay(const WCHAR *path) {
+    AcquireSRWLockExclusive(&route_);
+    if (!replayOn_ || !vtype_) { ReleaseSRWLockExclusive(&route_); return E_PENDING; }
+    int cap = ring_.Count();
+    RingEntry *e = (RingEntry *)malloc(sizeof(RingEntry) * (cap ? cap : 1));
+    int n = e ? ring_.Snapshot(e, cap) : 0;
+    ComPtr<IMFMediaType> vt = vtype_, at = atype_;
+    ReleaseSRWLockExclusive(&route_);
+    if (n == 0) { free(e); return E_PENDING; }
+
+    Mp4Writer w;
+    HRESULT hr = w.Open(path, vt.Get(), at.Get());
+    LONGLONG base = e[0].time;
+    for (int i = 0; i < n; i++) {
+        IMFSample *s = static_cast<IMFSample *>(e[i].obj);
+        if (SUCCEEDED(hr)) {
+            IMFSample *c = CloneSample(s, e[i].time - base);
+            if (c) { w.Write(e[i].video, c); c->Release(); }
+        }
+        s->Release();
+    }
+    free(e);
+    if (SUCCEEDED(hr)) hr = w.Close();
+    LogF("Replay saved (%d packets) to %ls: hr=0x%08lX", n, path, (unsigned long)hr);
+    return hr;
 }
 
 void Recorder::GetStats(RecStats *s) {
     AcquireSRWLockShared(&statLock_);
     *s = st_;
     ReleaseSRWLockShared(&statLock_);
-}
-
-HRESULT Recorder::Stop() {
-    if (!thread_ && !dev_) return S_OK;
-    if (stop_) SetEvent(stop_);
-    if (thread_) { WaitForSingleObject(thread_, INFINITE); CloseHandle(thread_); thread_ = nullptr; }
-    HRESULT hr = enc_.Finish(5000);
-    HRESULT hw = mp4_.Close();
-    Cleanup();
-    RecStats s;
-    GetStats(&s);
-    LogF("Stopped: %lld frames (%lld new, %lld repeated), %lld dropped, %lld late ticks, %.1f MB",
-         s.ticks, s.newFrames, s.repeats, s.dropped, s.late, s.bytes / 1048576.0);
-    return FAILED(hr) ? hr : hw;
-}
-
-void Recorder::Cleanup() {
-    enc_.Shutdown();
-    cap_.Stop();
-    conv_.Shutdown();
-    if (mgr_) mgr_.Reset();
-    dev_.Reset();
-    mon_ = MonitorTarget();
-    if (stop_) { CloseHandle(stop_); stop_ = nullptr; }
+    AcquireSRWLockShared(&route_);
+    s->recording = file_ || filePending_;
+    s->recSeconds = file_ ? (fileLast_ - fileBase_) / 1e7 : 0;
+    s->fileBytes = fileBytes_;
+    s->replaySeconds = replayOn_ ? ring_.Seconds() : 0;
+    s->replayBytes = replayOn_ ? ring_.Bytes() : 0;
+    ReleaseSRWLockShared(&route_);
+    s->sourceLost = sourceLost_ != 0;
 }

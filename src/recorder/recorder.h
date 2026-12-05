@@ -1,54 +1,83 @@
-/* The recording pipeline: Desktop Duplication -> GPU NV12 -> hardware H.264 -> MP4.
- * One D3D11 device for all of it. The capture thread runs under MMCSS "Capture"
- * and wakes on a waitable timer at the target FPS; when the screen did not
- * change it re-sends the last frame instead of capturing again. */
+/* The recording engine. One pipeline, shared by recording and Instant Replay:
+ *   capture (monitor: Desktop Duplication / window: Windows.Graphics.Capture)
+ *     -> GPU scale + NV12 (+ pointer) -> hardware H.264 -----\
+ *   system sound (loopback) + mic -> mix -> AAC -------------+-> packets
+ *   packets -> Instant Replay ring (RAM) and/or the open MP4 file (no re-encode)
+ * The capture thread runs under MMCSS "Capture" and wakes on a waitable timer
+ * at the target FPS; when the screen did not change it re-sends the last
+ * frame. Audio and video use the same QPC clock, so they stay in sync. */
 #pragma once
 #include "../common/common.h"
 #include "../settings/settings.h"
 #include "../hwdetect/hwdetect.h"
 #include "../capture/dup_capture.h"
+#include "../capture/wgc_capture.h"
 #include "../gpu_convert/gpu_convert.h"
 #include "../encoder/hw_encoder.h"
+#include "../audio/audio_source.h"
+#include "../audio/aac_encoder.h"
 #include "../mux/mp4_writer.h"
+#include "../replay/replay_ring.h"
 
-struct RecordOptions {
+struct EngineOptions {
     int monitor;
+    HWND window;                /* non-null: capture this window instead of the monitor */
     VideoConfig video;          /* height 0 = native */
     WCHAR encoder[128];         /* "auto" or a friendly name */
-    WCHAR path[MAX_PATH];       /* output .mp4 */
+    bool cursor;
+    bool sysAudio; int sysVolume;
+    bool mic; WCHAR micDevice[256]; int micVolume; bool micMuted;
+    int replaySeconds;          /* 0 = Instant Replay off */
 };
 
 struct RecStats {
-    LONG64 ticks;          /* frames sent to the encoder */
-    LONG64 newFrames;      /* ticks with a new screen image */
-    LONG64 repeats;        /* ticks that repeated the last image (screen unchanged) */
-    LONG64 dropped;        /* frames lost: GPU pool or encoder queue full */
-    LONG64 late;           /* timer ticks skipped because the thread woke too late */
-    LONG64 packets, bytes; /* encoded output */
-    int queue, maxQueue;   /* encoder input queue */
+    LONG64 ticks, newFrames, repeats, dropped, late;
+    LONG64 packets, bytes;
+    int queue, maxQueue;
     int outW, outH, fps;
     WCHAR encoder[128];
+    bool recording;             /* a file is open (or waiting for its first keyframe) */
+    double recSeconds;
+    LONG64 fileBytes;
+    double replaySeconds;
+    unsigned long long replayBytes;
+    bool audio;                 /* an audio stream exists */
+    bool sourceLost;            /* captured window closed / capture unavailable */
 };
 
 class Recorder {
 public:
     Recorder();
     ~Recorder();
-    HRESULT Start(const RecordOptions &o);
+    HRESULT Start(const EngineOptions &o);
     HRESULT Stop();
-    bool Running() const { return thread_ != nullptr; }
+    bool Running() const { return vthread_ != nullptr; }
+
+    /* recording into a file while the pipeline runs */
+    HRESULT StartFile(const WCHAR *path);
+    HRESULT StopFile();                       /* finalises the MP4 (blocks briefly) */
+    bool FileActive();
+    /* Instant Replay */
+    void SetReplay(int seconds);              /* 0 = off */
+    HRESULT SaveReplay(const WCHAR *path);    /* writes the buffer (blocks briefly) */
+
+    void SetMicMuted(bool m) { micMuted_ = m; }
     void GetStats(RecStats *s);
     bool Failed() const { return failed_ != 0; }
 
 private:
-    static DWORD WINAPI ThreadMain(void *p);
+    static DWORD WINAPI VideoMain(void *p);
+    static DWORD WINAPI AudioMain(void *p);
     void CaptureLoop();
+    void AudioLoop();
     IMFSample *MakeSample(int slot, LONGLONG time, LONGLONG dur);
-    static void OnPacket(void *ctx, IMFSample *s);
-    void HandlePacket(IMFSample *s);
+    static void OnVideoPacket(void *ctx, IMFSample *s);
+    static void OnAudioPacket(void *ctx, IMFSample *s);
+    void Route(bool video, IMFSample *s);
+    bool OpenFileLocked(LONGLONG base);
+    void WriteLocked(bool video, IMFSample *s, LONGLONG t);
     void Cleanup();
 
-    /* Called by Media Foundation when the encoder lets go of an NV12 sample: frees its GPU slot. */
     struct SlotToken : IUnknown {
         int slot;
         STDMETHODIMP QueryInterface(REFIID riid, void **pp) override {
@@ -59,6 +88,7 @@ private:
         STDMETHODIMP_(ULONG) AddRef() override { return 2; }
         STDMETHODIMP_(ULONG) Release() override { return 1; }
     };
+    /* Media Foundation calls this when the encoder lets go of an NV12 sample: frees its GPU slot */
     struct SlotFree : IMFAsyncCallback {
         Recorder *rec;
         STDMETHODIMP QueryInterface(REFIID riid, void **pp) override;
@@ -68,20 +98,42 @@ private:
         STDMETHODIMP Invoke(IMFAsyncResult *res) override;
     };
 
-    RecordOptions opt_ = {};
+    EngineOptions opt_ = {};
     MonitorTarget mon_;
     ComPtr<ID3D11Device> dev_;
     ComPtr<IMFDXGIDeviceManager> mgr_;
     UINT mgrToken_ = 0;
-    DupCapture cap_;
+    DupCapture dup_;
+    WgcCapture wgc_;
+    ICapture *cap_ = nullptr;
     GpuConvert conv_;
     HwEncoder enc_;
-    Mp4Writer mp4_;
+    AacEncoder aac_;
+    bool audioOn_ = false;
     SlotToken tokens_[GpuConvert::kMaxSlots];
     SlotFree slotFree_;
-    HANDLE thread_ = nullptr, stop_ = nullptr;
+    HANDLE vthread_ = nullptr, athread_ = nullptr, stop_ = nullptr;
+    LARGE_INTEGER qpcStart_ = {}, qpcFreq_ = {};
+    int fps_ = 60;
+    volatile LONG failed_ = 0, sourceLost_ = 0;
+    volatile bool micMuted_ = false;
+
+    /* packet routing (encoder thread + audio thread) */
+    SRWLOCK route_ = SRWLOCK_INIT;
+    ComPtr<IMFMediaType> vtype_, atype_;
+    ReplayRing ring_;
+    int ringCap_ = 0;
+    bool replayOn_ = false;
+    static const int kPre = 128;              /* recent audio, for a file that opens a moment later */
+    IMFSample *pre_[kPre] = {};
+    LONGLONG preT_[kPre] = {};
+    int preHead_ = 0, preCount_ = 0;
+    bool filePending_ = false;
+    Mp4Writer *file_ = nullptr;
+    WCHAR filePath_[MAX_PATH] = {};
+    LONGLONG fileBase_ = 0, fileLast_ = 0;
+    LONG64 fileBytes_ = 0;
+
     SRWLOCK statLock_ = SRWLOCK_INIT;
     RecStats st_ = {};
-    volatile LONG failed_ = 0, writerFailed_ = 0;
-    int fps_ = 60;
 };
