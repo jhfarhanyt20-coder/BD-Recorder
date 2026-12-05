@@ -1,0 +1,49 @@
+﻿BD Recorder PC probe   Windows 10.0 build 19044
+  Desktop Duplication (Win 8+): yes   Windows.Graphics.Capture (1903 = build 18362+): yes
+
+== 2. GPU adapters, outputs, Desktop Duplication ==
+  Adapter 0: Intel(R) HD Graphics 4600  vendor=0x8086  VRAM=112 MB  shared=2048 MB
+  [OK]   D3D11 device with VIDEO_SUPPORT
+         feature level B.0
+  Output 0: \\.\DISPLAY1 1366x768 @ 60 Hz
+  [OK]   Desktop Duplication started
+         frames in 1 s: 114 (desktop updates only; a still screen gives few)  timeouts: 0
+         frame format: BGRA8 (expected)
+  [OK]   ID3D11VideoDevice
+  [OK]   video processor enumerator (scale 1080p -> 720p)
+  [OK]   BGRA accepted as input
+  [OK]   NV12 accepted as output
+  [OK]   video processor created
+  Adapter 1: Microsoft Basic Render Driver  vendor=0x1414  VRAM=0 MB  shared=7662 MB (software)
+
+== 1. Media Foundation video encoders ==
+  H.264 HARDWARE encoders: 1
+    #0
+      name: Intel� Quick Sync Video H.264 Encoder MFT
+      vendor: VEN_8086
+      url: AA243E5D-2F73-48c7-97F7-F6FA17651651
+  HEVC  HARDWARE encoders: 0
+  H.264 software encoders: 1
+    #0
+      name: H264 Encoder MFT
+  [OK]   hardware H.264 encoder present
+  [OK]   activate hardware H.264 encoder
+  [OK]   encoder is D3D11-aware (MF_SA_D3D11_AWARE)
+         async MFT: yes
+  [OK]   encoder accepted our D3D11 device (zero-copy path)
+  [OK]   output type H.264 High 1280x720@60 8 Mbps
+  [OK]   input type NV12 accepted
+  ICodecAPI settings supported:
+    rate control mode (CBR/VBR/CQP)    yes
+    bitrate                            yes
+    GOP size / keyframe interval       yes
+    B-frame count                      yes
+    low-latency mode                   yes
+    constant QP                        yes
+    quality vs speed                   yes
+
+== 3. Audio (default devices) ==
+  Output (loopback source): Speakers (USB Audio Device)
+         mix format: 48000 Hz, 2 ch, 32 bit
+  Microphone: Microphone (USB Audio Device)
+         mix format: 48000 Hz, 1 ch, 32 bit
