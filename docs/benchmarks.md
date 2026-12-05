@@ -40,7 +40,8 @@ is the measurement's own resolution. Target was ±40 ms: met.
 | Instant Replay on, Alt+F10 after ~8 s | MP4 7.8 s, 470 frames, 60.00 FPS, 0 gaps, starts on a keyframe, sound present |
 | Alt+F12 | PNG of the monitor (with pointer) |
 | Install / uninstall (silent) | files, shortcuts, Run key, uninstall entry created and fully removed; recordings kept |
-| App size | BDRecorder.exe 501 KB, BD-Recorder-Setup.exe 691 KB |
+| App size | BDRecorder.exe ~500 KB, BD-Recorder-Setup.exe ~690 KB |
+| Idle in the tray, not recording (20 s) | 0.000 % CPU, 15.8 MB RAM |
 
 ## Still to measure (needs the game)
 

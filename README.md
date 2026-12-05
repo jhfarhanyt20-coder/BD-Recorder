@@ -125,7 +125,7 @@ DDR3, 1366×768 @ 60 Hz, Windows 10 21H2. Full details: `docs/benchmarks.md`.
 | | Result |
 |---|---|
 | BD Recorder CPU while recording 720p60 (desktop) | 0.18–1.05 % of the whole CPU |
-| BD Recorder CPU idle (not recording) | ≈ 0 % (no threads run) |
+| BD Recorder CPU idle in the tray (not recording) | 0.000 % over 20 s, 16 MB RAM |
 | Frames | exactly 60.00 FPS in the file, 0 dropped, 0 timestamp gaps |
 | A/V sync (flash + beep test, 18 events) | +8 ms average (−28 … +22 ms) |
 | **Game FPS loss** | **not measured yet** — needs a session with BlueStacks + Free Fire |

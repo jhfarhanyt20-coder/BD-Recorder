@@ -227,6 +227,7 @@ static bool StartEngine() {
         }
     }
     SetTimer(g_wnd, TM_PERF, 2000, nullptr);
+    SetTimer(g_wnd, TM_UI, 500, nullptr);
     return true;
 }
 
@@ -779,13 +780,24 @@ static void PaintHome(Graphics &g) {
     SmallButton(g, H_MIC, IC_MIC, !g_set.mic ? L"Mic off" : g_micMuted ? L"Mic muted" : L"Mic on", CX + 2 * (qw + 8), qy, qw, 38);
     SmallButton(g, H_OPENLAST, IC_VIDEO, L"Last file", CX + 3 * (qw + 8), qy, qw, 38);
 
+    /* where files are saved (automatically, no dialog) */
+    {
+        WCHAR dir[MAX_PATH];
+        OutDir(dir);
+        Icon(g, IC_FOLDER, CX, 366, 24, 30, 13, C(COL_DIM));
+        swprintf(b, 200, L"Saves automatically to:  %s", dir);
+        Txt(g, b, CX + 28, 366, CR - CX - 150, 30, 12.5f, C(COL_TEXT));
+        SmallButton(g, H_OUTDIR, nullptr, L"Change", CR - 110, 366, 110, 30);
+    }
+
     /* this PC */
-    FillRR(g, C(COL_CARD), CX, 374, CR - CX, 128, 12);
-    Txt(g, L"THIS PC", CX + 18, 384, 200, 20, 11, C(COL_DIM2), AL_L, F_HEAD);
+    const REAL py = 26;   /* the card sits below the folder line */
+    FillRR(g, C(COL_CARD), CX, 374 + py, CR - CX, 112, 12);
+    Txt(g, L"THIS PC", CX + 18, 380 + py, 200, 20, 11, C(COL_DIM2), AL_L, F_HEAD);
     swprintf(b, 200, L"%s  \x00B7  %d CPU threads  \x00B7  screen %dx%d @ %d Hz", g_gpuName, g_hw.threads, g_hw.screenW, g_hw.screenH, g_hw.refreshHz);
-    Txt(g, b, CX + 18, 404, CR - CX - 36, 22, 13, C(COL_TEXT));
+    Txt(g, b, CX + 18, 398 + py, CR - CX - 36, 22, 13, C(COL_TEXT));
     swprintf(b, 200, L"Encoder: %s", g_encCount ? g_encNames[0] : L"none found (hardware encoding unavailable)");
-    Txt(g, b, CX + 18, 426, CR - CX - 36, 22, 13, C(g_encCount ? COL_TEXT : COL_RED));
+    Txt(g, b, CX + 18, 418 + py, CR - CX - 36, 22, 13, C(g_encCount ? COL_TEXT : COL_RED));
     const WCHAR *pn[] = { L"Auto", L"Low", L"Medium", L"High", L"Custom" };
     int w, h;
     OutputSize(g_hw.screenW, g_hw.screenH, v.height, &w, &h);
@@ -793,18 +805,18 @@ static void PaintHome(Graphics &g) {
              g_set.preset == PRESET_AUTO ? TierName(DetectTier(g_hw)) : L"", g_set.preset == PRESET_AUTO ? L")" : L"", w, h, v.fps,
              v.rc == RC_CQP ? L"CQP" : v.rc == RC_CBR ? L"CBR" : L"VBR");
     if (v.rc != RC_CQP) swprintf(b + wcslen(b), 200 - wcslen(b), L" %.1f Mbps", v.bitrateKbps / 1000.0);
-    Txt(g, b, CX + 18, 448, CR - CX - 36, 22, 13, C(COL_TEXT));
+    Txt(g, b, CX + 18, 438 + py, CR - CX - 36, 22, 13, C(COL_TEXT));
     if (running && g_perfOpen) {
         if (g_perf.haveGpu)
             swprintf(b, 200, L"Live: BD Recorder CPU %.1f%%  \x00B7  GPU 3D (game) %.0f%%  \x00B7  video encoder %.0f%%  \x00B7  dropped %lld", g_perf.cpu, g_perf.gpu3d, g_perf.gpuEncode, st.dropped);
         else swprintf(b, 200, L"Live: BD Recorder CPU %.1f%%  \x00B7  dropped %lld", g_perf.cpu, st.dropped);
-        Txt(g, b, CX + 18, 470, CR - CX - 36, 22, 12.5f, C(COL_GREEN));
-    } else Txt(g, L"Recording runs on the graphics chip: capture, scaling and encoding never touch the CPU.", CX + 18, 470, CR - CX - 36, 22, 12, C(COL_DIM));
+        Txt(g, b, CX + 18, 460 + py, CR - CX - 36, 22, 12.5f, C(COL_GREEN));
+    } else Txt(g, L"Recording runs on the graphics chip: capture, scaling and encoding never touch the CPU.", CX + 18, 460 + py, CR - CX - 36, 22, 12, C(COL_DIM));
 
     /* status */
     if (g_msg[0]) {
-        FillRR(g, C(g_msgErr ? 0x2A1014 : 0x0E2018), CX, 516, CR - CX, 44, 10);
-        Txt(g, g_msg, CX + 16, 516, CR - CX - 32, 44, 12.5f, C(g_msgErr ? COL_RED : COL_GREEN));
+        FillRR(g, C(g_msgErr ? 0x2A1014 : 0x0E2018), CX, 524, CR - CX, 44, 10);
+        Txt(g, g_msg, CX + 16, 524, CR - CX - 32, 44, 12.5f, C(g_msgErr ? COL_RED : COL_GREEN));
     }
 }
 
@@ -1490,8 +1502,10 @@ static LRESULT CALLBACK MainProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 g_set.replayEnabled = false;
                 UpdateTray();
             }
-            if (IsWindowVisible(h)) Redraw();
-            else if (!g_recording) KillTimer(h, TM_UI);
+            /* refresh only while something changes (recording, replay, saving); idle = no work at all */
+            bool live = g_recording || g_busy || g_rec->Running();
+            if (live && IsWindowVisible(h) && !IsIconic(h)) Redraw();
+            if (!live) KillTimer(h, TM_UI);
         } else if (wp == TM_PERF) PerfTick();
         else if (wp == TM_MSG) { KillTimer(h, TM_MSG); g_msg[0] = 0; Redraw(); }
         else if (wp == TM_UPDATE) { SetTimer(h, TM_UPDATE, 6 * 3600 * 1000, nullptr); CheckForUpdates(); }
