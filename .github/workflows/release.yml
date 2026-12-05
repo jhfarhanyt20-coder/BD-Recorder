@@ -44,7 +44,7 @@ jobs:
       - name: Versions go up one step at a time
         run: |
           $now = [version]$env:VERSION
-          if ($now.Minor -gt 100 -or $now.Build -gt 100) { throw "v$now: no number may go above 100" }
+          if ($now.Minor -gt 100 -or $now.Build -gt 100) { throw "v${now}: no number may go above 100" }
           $prev = git tag --list 'v*' | Where-Object { $_ -ne $env:GITHUB_REF_NAME } |
             ForEach-Object { [version]($_.TrimStart('v')) } | Sort-Object | Select-Object -Last 1
           if ($prev) {
