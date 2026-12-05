@@ -53,6 +53,7 @@ struct Settings {
     WCHAR outDir[MAX_PATH];         /* empty = default (Videos\BD Recorder) */
     WCHAR namePattern[128];
     bool sounds, notifications, recDot, startWithWindows, perfLog;
+    bool runAsAdmin;                /* needed when the game / emulator runs as admin (e.g. BlueStacks) */
 };
 
 /* ---- presets ---- */

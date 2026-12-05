@@ -30,7 +30,7 @@
 
 enum { ACT_RECORD = 1, ACT_REPLAYSAVE, ACT_REPLAYTOGGLE, ACT_SHOT, ACT_MIC, ACT_COUNT };
 enum { JOB_FILE = 1, JOB_REPLAY = 2 };
-enum { TM_UI = 1, TM_PERF = 2, TM_UPDATE = 3, TM_MSG = 4 };
+enum { TM_UI = 1, TM_PERF = 2, TM_UPDATE = 3, TM_MSG = 4, TM_OSD = 5 };
 enum { ID_SHOW = 1001, ID_RECORD, ID_REPLAYSAVE, ID_REPLAYTOGGLE, ID_SHOT, ID_FOLDER, ID_EXIT };
 
 static const REAL W = 880, H = 600, NAVW = 200, CX = 224, CR = 856;
@@ -38,7 +38,7 @@ static const REAL W = 880, H = 600, NAVW = 200, CX = 224, CR = 856;
 
 /* ================================================================ state */
 static HINSTANCE g_inst;
-static HWND g_wnd, g_dotWnd;
+static HWND g_wnd, g_dotWnd, g_osdWnd;
 static HICON g_icon, g_iconSm, g_iconRec;
 static NOTIFYICONDATAW g_nid;
 static WCHAR g_ini[MAX_PATH], g_exe[MAX_PATH], g_dataDir[MAX_PATH];
@@ -77,6 +77,12 @@ static HWND g_edit;
 static WNDPROC g_editOld;
 static HFONT g_editFont;
 static HHOOK g_kbHook;
+static bool g_elevated;             /* this process runs as administrator */
+static bool g_adminSeen;            /* an admin window was in front (keys cannot reach us) */
+static bool g_adminWarned;
+static WCHAR g_adminApp[MAX_PATH];
+static HWINEVENTHOOK g_fgHook;
+#define WM_REHOOK (WM_USER + 1)     /* hook thread: install the keyboard hook again */
 static DWORD g_hookTid;
 static HANDLE g_hookThread;
 
@@ -90,7 +96,7 @@ enum {
     H_HK = 240, H_HOOK = 250,
     H_REPLAYON = 260, H_REPLAYSEC,
     H_OUTDIR = 270, H_OPENDIR, H_PATTERN,
-    H_SOUNDS = 280, H_NOTIFY, H_DOT, H_STARTUP, H_PERFLOG, H_OPENLOG, H_UPDATE,
+    H_SOUNDS = 280, H_NOTIFY, H_DOT, H_STARTUP, H_PERFLOG, H_OPENLOG, H_UPDATE, H_ADMIN,
 };
 
 static const WCHAR *kTabs[] = { L"Home", L"Video", L"Capture", L"Audio", L"Hotkeys", L"Instant Replay", L"Output", L"General" };
@@ -100,6 +106,8 @@ static const int kNumTabs = 8;
 /* ================================================================ helpers */
 static void Redraw() { if (g_wnd) InvalidateRect(g_wnd, nullptr, FALSE); }
 
+static void Notify(DWORD col, const WCHAR *title, const WCHAR *sub, UINT ms = 1000);
+
 static void SetStatus(bool err, const WCHAR *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
@@ -107,6 +115,7 @@ static void SetStatus(bool err, const WCHAR *fmt, ...) {
     va_end(ap);
     g_msgErr = err;
     SetTimer(g_wnd, TM_MSG, 8000, nullptr);
+    if (err) Notify(COL_RED, L"BD Recorder", g_msg, 3000);   /* problems: seen in a game too, a bit longer */
     Redraw();
 }
 
@@ -114,14 +123,55 @@ static void Sound(int id) {
     if (g_set.sounds) PlaySoundW(MAKEINTRESOURCEW(id), g_inst, SND_RESOURCE | SND_ASYNC | SND_NODEFAULT);
 }
 
-static void Notify(const WCHAR *title, const WCHAR *text) {
-    if (!g_set.notifications) return;
-    NOTIFYICONDATAW n = g_nid;
-    n.uFlags = NIF_INFO;
-    n.dwInfoFlags = NIIF_INFO | NIIF_NOSOUND;
-    wcsncpy_s(n.szInfoTitle, title, _TRUNCATE);
-    wcsncpy_s(n.szInfo, text, _TRUNCATE);
-    Shell_NotifyIconW(NIM_MODIFY, &n);
+/* BD Recorder's own notification (like BD DPI's): a small card in the bottom-right
+ * corner of the recorded monitor, gone after about a second. A click-through
+ * layered window, never in the recording (excluded from capture, Windows 10 2004+). */
+static void Notify(DWORD col, const WCHAR *title, const WCHAR *sub, UINT ms) {
+    if (!g_set.notifications || !g_osdWnd) return;
+    const int LW = 300, LH = 64;
+    int w = (int)(LW * g_ui), h = (int)(LH * g_ui);
+    RECT wa;
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
+    MonitorTarget m;
+    DXGI_OUTPUT_DESC od;
+    if (SUCCEEDED(FindMonitor(g_set.monitor, &m)) && SUCCEEDED(m.output->GetDesc(&od))) {
+        MONITORINFO mi = { sizeof(mi) };
+        if (GetMonitorInfoW(od.Monitor, &mi)) wa = mi.rcWork;
+    }
+    HDC screen = GetDC(nullptr);
+    HDC mem = CreateCompatibleDC(screen);
+    BITMAPINFO bi = {};
+    bi.bmiHeader.biSize = sizeof(bi.bmiHeader);
+    bi.bmiHeader.biWidth = w;
+    bi.bmiHeader.biHeight = -h;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    void *bits = nullptr;
+    HBITMAP dib = CreateDIBSection(screen, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    HGDIOBJ old = SelectObject(mem, dib);
+    {
+        Graphics g(mem);
+        g.SetSmoothingMode(SmoothingModeAntiAlias);
+        g.SetTextRenderingHint(TextRenderingHintAntiAlias);
+        g.Clear(Color(0, 0, 0, 0));
+        g.ScaleTransform((REAL)g_ui, (REAL)g_ui);
+        FillRR(g, C(0x0A0A0C, 245), 0, 0, LW, LH, 12);
+        LineRR(g, C(col, 170), .5f, .5f, LW - 1, LH - 1, 12, 1.2f);
+        SolidBrush dot(C(col));
+        g.FillEllipse(&dot, 18.0f, 26.0f, 12.0f, 12.0f);
+        Txt(g, title, 42, 7, LW - 54, 30, 19, C(COL_TEXT), AL_L, F_HEAD);
+        Txt(g, sub, 42, 36, LW - 54, 20, 11.5f, C(COL_DIM), AL_L, F_NUM);
+    }
+    POINT dst = { wa.right - w - (int)(16 * g_ui), wa.bottom - h - (int)(16 * g_ui) }, src = { 0, 0 };
+    SIZE sz = { w, h };
+    BLENDFUNCTION bf = { AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
+    UpdateLayeredWindow(g_osdWnd, screen, &dst, &sz, mem, &src, 0, &bf, ULW_ALPHA);
+    SelectObject(mem, old);
+    DeleteObject(dib);
+    DeleteDC(mem);
+    ReleaseDC(nullptr, screen);
+    SetWindowPos(g_osdWnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    SetTimer(g_wnd, TM_OSD, ms, nullptr);
 }
 
 static void OutDir(WCHAR *dir) {
@@ -371,7 +421,12 @@ static void StartRecording() {
     g_recording = true;
     g_recStartTick = GetTickCount64();
     Sound(201);
-    Notify(L"Recording", L"BD Recorder is recording. Press the hotkey again to stop.");
+    {
+        WCHAR hk[64], sub[96];
+        FormatHotkey(g_set.hkRecord, hk, 64);
+        swprintf(sub, 96, L"%s stops and saves", hk);
+        Notify(COL_RED, L"Recording", sub);
+    }
     SetStatus(false, L"Recording to %s", wcsrchr(g_curFile, L'\\') + 1);
     if (gb >= 0 && gb < 5) SetStatus(true, L"Recording, but only %.1f GB free in the output folder.", gb);
     UpdateTray();
@@ -384,6 +439,7 @@ static void StopRecording() {
     g_recording = false;
     g_busy = true;
     Sound(202);
+    Notify(COL_DIM, L"Stopped", L"Saving the video...");
     SetStatus(false, L"Saving...");
     UpdateTray();
     UpdateDot();
@@ -413,7 +469,13 @@ static void ToggleReplay() {
     bool on = g_set.replayEnabled && g_rec->Running();
     if (g_set.replayEnabled && !on) { g_set.replayEnabled = false; SaveAll(); }
     Sound(on ? 205 : 206);
-    if (on) Notify(L"Instant Replay on", L"The last seconds are kept in memory. Press the save hotkey to keep them.");
+    {
+        WCHAR hk[64], sub[96];
+        FormatHotkey(g_set.hkReplaySave, hk, 64);
+        swprintf(sub, 96, L"%s saves the last %d s", hk, g_set.replaySeconds);
+        if (on) Notify(COL_GREEN, L"Instant Replay on", sub);
+        else Notify(COL_DIM2, L"Instant Replay off", L"Nothing is kept in memory");
+    }
     SetStatus(false, on ? L"Instant Replay is on." : L"Instant Replay is off.");
     UpdateTray();
     Redraw();
@@ -424,6 +486,7 @@ static void ToggleMic() {
     g_rec->SetMicMuted(g_micMuted);
     Sound(208);
     SetStatus(false, g_micMuted ? L"Microphone muted." : L"Microphone on.");
+    Notify(g_micMuted ? COL_RED : COL_GREEN, g_micMuted ? L"Mic muted" : L"Mic on", g_set.mic ? L"" : L"The mic is not recorded (Audio tab)");
 }
 
 static bool EncoderClsid(const WCHAR *mime, CLSID *clsid) {
@@ -480,7 +543,7 @@ static void Screenshot() {
         Sound(204);
         wcscpy_s(g_lastFile, path);
         SetStatus(false, L"Screenshot saved: %s", wcsrchr(path, L'\\') + 1);
-        Notify(L"Screenshot saved", wcsrchr(path, L'\\') + 1);
+        Notify(COL_ACCENT, L"Screenshot saved", wcsrchr(path, L'\\') + 1);
     } else {
         Sound(207);
         SetStatus(true, L"Could not save the screenshot.");
@@ -535,10 +598,18 @@ static LRESULT CALLBACK KbProc(int code, WPARAM wp, LPARAM lp) {
     return CallNextHookEx(g_kbHook, code, wp, lp);
 }
 
+/* The newest low-level hook is called first. Games / emulators that install their
+ * own hook later (BlueStacks keymapping) could take a key before us, so the hook is
+ * installed again each time another window comes to the front. */
 static DWORD WINAPI HookThread(void *) {
     g_kbHook = SetWindowsHookExW(WH_KEYBOARD_LL, KbProc, g_inst, 0);
     MSG m;
-    while (GetMessageW(&m, nullptr, 0, 0) > 0) {}
+    while (GetMessageW(&m, nullptr, 0, 0) > 0) {
+        if (m.message == WM_REHOOK) {
+            if (g_kbHook) UnhookWindowsHookEx(g_kbHook);
+            g_kbHook = SetWindowsHookExW(WH_KEYBOARD_LL, KbProc, g_inst, 0);
+        }
+    }
     if (g_kbHook) UnhookWindowsHookEx(g_kbHook);
     g_kbHook = nullptr;
     return 0;
@@ -599,8 +670,115 @@ static void HotkeyTyped(UINT vk) {
     Redraw();
 }
 
-/* ================================================================ startup */
-static bool StartupOn() {
+/* ================================================================ admin / startup */
+static bool TokenElevated(HANDLE proc) {
+    HANDLE t;
+    if (!OpenProcessToken(proc, TOKEN_QUERY, &t)) return false;
+    TOKEN_ELEVATION e = {};
+    DWORD r = 0;
+    bool el = GetTokenInformation(t, TokenElevation, &e, sizeof(e), &r) && e.TokenIsElevated;
+    CloseHandle(t);
+    return el;
+}
+
+/* does this window belong to a program running as administrator? */
+static bool WindowIsAdmin(HWND h) {
+    DWORD pid = 0;
+    GetWindowThreadProcessId(h, &pid);
+    if (!pid || pid == GetCurrentProcessId()) return false;
+    HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!p) return false;
+    HANDLE t;
+    bool admin;
+    if (!OpenProcessToken(p, TOKEN_QUERY, &t)) admin = GetLastError() == ERROR_ACCESS_DENIED;   /* only admin tokens are closed to us */
+    else {
+        TOKEN_ELEVATION e = {};
+        DWORD r = 0;
+        admin = GetTokenInformation(t, TokenElevation, &e, sizeof(e), &r) && e.TokenIsElevated;
+        CloseHandle(t);
+    }
+    CloseHandle(p);
+    return admin;
+}
+
+/* start this exe again as administrator (Windows shows its admin prompt) */
+static bool RelaunchAsAdmin(const WCHAR *args) {
+    SHELLEXECUTEINFOW se = { sizeof(se) };
+    se.lpVerb = L"runas";
+    se.lpFile = g_exe;
+    se.lpParameters = args;
+    se.nShow = SW_SHOWNORMAL;
+    return ShellExecuteExW(&se) != FALSE;
+}
+
+static DWORD RunHidden(const WCHAR *cmdline) {
+    WCHAR c[2048];
+    wcsncpy_s(c, cmdline, _TRUNCATE);
+    STARTUPINFOW si = { sizeof(si) };
+    PROCESS_INFORMATION pi;
+    if (!CreateProcessW(nullptr, c, nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) return (DWORD)-1;
+    WaitForSingleObject(pi.hProcess, 15000);
+    DWORD code = 1;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return code;
+}
+
+static bool TaskExists() { return RunHidden(L"schtasks.exe /Query /TN \"BD Recorder\"") == 0; }
+
+static void XmlEscape(const WCHAR *in, WCHAR *out, int cch) {
+    int n = 0;
+    for (; *in && n < cch - 7; in++) {
+        const WCHAR *r = *in == L'&' ? L"&amp;" : *in == L'<' ? L"&lt;" : *in == L'>' ? L"&gt;" : nullptr;
+        if (r) while (*r) out[n++] = *r++;
+        else out[n++] = *in;
+    }
+    out[n] = 0;
+}
+
+/* logon task with "highest privileges": starts BD Recorder as admin with no prompt at every logon.
+ * Runs on battery too and never times out (schtasks' own defaults would stop it). */
+static bool CreateAdminTask() {
+    WCHAR user[256], exe[MAX_PATH * 2], uesc[300], tmp[MAX_PATH], xmlPath[MAX_PATH];
+    DWORD n = 256;
+    if (!GetUserNameW(user, &n)) return false;
+    WCHAR dom[256] = L"";
+    DWORD dn = 256;
+    GetEnvironmentVariableW(L"USERDOMAIN", dom, dn);
+    WCHAR full[520];
+    swprintf(full, 520, L"%s\\%s", dom, user);
+    XmlEscape(full, uesc, 300);
+    XmlEscape(g_exe, exe, MAX_PATH * 2);
+    static WCHAR xml[4096];
+    swprintf(xml, 4096,
+             L"<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\n"
+             L"<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\r\n"
+             L"<RegistrationInfo><Description>Starts BD Recorder in the tray as administrator (so hotkeys work over admin games/emulators).</Description></RegistrationInfo>\r\n"
+             L"<Triggers><LogonTrigger><Enabled>true</Enabled><UserId>%s</UserId></LogonTrigger></Triggers>\r\n"
+             L"<Principals><Principal id=\"Author\"><UserId>%s</UserId><LogonType>InteractiveToken</LogonType><RunLevel>HighestAvailable</RunLevel></Principal></Principals>\r\n"
+             L"<Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>"
+             L"<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><ExecutionTimeLimit>PT0S</ExecutionTimeLimit><Priority>7</Priority></Settings>\r\n"
+             L"<Actions Context=\"Author\"><Exec><Command>%s</Command><Arguments>/tray</Arguments></Exec></Actions>\r\n"
+             L"</Task>\r\n", uesc, uesc, exe);
+    GetTempPathW(MAX_PATH, tmp);
+    swprintf(xmlPath, MAX_PATH, L"%sbdrec_task.xml", tmp);
+    HANDLE f = CreateFileW(xmlPath, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return false;
+    DWORD w;
+    WORD bom = 0xFEFF;
+    WriteFile(f, &bom, 2, &w, nullptr);
+    WriteFile(f, xml, (DWORD)wcslen(xml) * 2, &w, nullptr);
+    CloseHandle(f);
+    WCHAR cmd[MAX_PATH + 80];
+    swprintf(cmd, MAX_PATH + 80, L"schtasks.exe /Create /TN \"BD Recorder\" /XML \"%s\" /F", xmlPath);
+    bool ok = RunHidden(cmd) == 0;
+    DeleteFileW(xmlPath);
+    LogF("Admin logon task %s", ok ? "created" : "could not be created");
+    return ok;
+}
+
+static bool RunKeyOn() {
     HKEY k;
     bool on = false;
     if (RegOpenKeyExW(HKEY_CURRENT_USER, RUN_KEY, 0, KEY_READ, &k) == ERROR_SUCCESS) {
@@ -610,7 +788,9 @@ static bool StartupOn() {
     return on;
 }
 
-static void SetStartup(bool on) {
+static bool StartupOn() { return RunKeyOn() || TaskExists(); }
+
+static void SetRunKey(bool on) {
     HKEY k;
     if (RegCreateKeyExW(HKEY_CURRENT_USER, RUN_KEY, 0, nullptr, 0, KEY_WRITE, nullptr, &k, nullptr) != ERROR_SUCCESS) return;
     if (on) {
@@ -619,6 +799,42 @@ static void SetStartup(bool on) {
         RegSetValueExW(k, L"BD Recorder", 0, REG_SZ, (BYTE *)v, (DWORD)(wcslen(v) + 1) * 2);
     } else RegDeleteValueW(k, L"BD Recorder");
     RegCloseKey(k);
+}
+
+/* "Start with Windows": a Run entry normally; as admin, a logon task (no admin prompt at logon) */
+static void SetStartup(bool on) {
+    if (g_set.runAsAdmin && g_elevated) {
+        SetRunKey(false);
+        if (on) { if (!CreateAdminTask()) SetRunKey(true); }
+        else if (TaskExists()) RunHidden(L"schtasks.exe /Delete /TN \"BD Recorder\" /F");
+    } else {
+        if (g_elevated && TaskExists()) RunHidden(L"schtasks.exe /Delete /TN \"BD Recorder\" /F");
+        SetRunKey(on);
+    }
+}
+
+/* a new window came to the front */
+static void CALLBACK ForegroundChanged(HWINEVENTHOOK, DWORD, HWND h, LONG, LONG, DWORD, DWORD) {
+    if (g_hookThread) PostThreadMessageW(g_hookTid, WM_REHOOK, 0, 0);
+    if (g_elevated || !h || h == g_wnd) return;
+    if (!WindowIsAdmin(h)) return;
+    ProcessNameOf(h, g_adminApp, MAX_PATH);
+    if (!g_adminApp[0]) wcscpy_s(g_adminApp, L"A program");
+    bool first = !g_adminSeen;
+    g_adminSeen = true;
+    if (first) LogF("%ls runs as administrator: hotkeys cannot reach BD Recorder while it is in front", g_adminApp);
+    if (!g_adminWarned && !g_set.runAsAdmin) {
+        g_adminWarned = true;
+        /* one important message, shown even when notifications are off */
+        NOTIFYICONDATAW n = g_nid;
+        n.uFlags = NIF_INFO;
+        n.dwInfoFlags = NIIF_WARNING;
+        swprintf(n.szInfoTitle, 64, L"Hotkeys blocked by %s", g_adminApp);
+        swprintf(n.szInfo, 256, L"%s runs as administrator, so Windows hides its keys from BD Recorder. Click here and turn on \"Run as administrator\".", g_adminApp);
+        Shell_NotifyIconW(NIM_MODIFY, &n);
+        SetStatus(true, L"%s runs as administrator: hotkeys can't reach BD Recorder while it is in front. Turn on General > Run as administrator.", g_adminApp);
+    }
+    Redraw();
 }
 
 /* ================================================================ updates */
@@ -963,6 +1179,12 @@ static void PaintHotkeys(Graphics &g) {
     Txt(g, L"Esc cancels, Backspace clears. Avoid keys your game or BlueStacks keymap uses.", CX, 338, CR - CX, 22, 12, C(COL_DIM));
     Section(g, L"IF A GAME BLOCKS THE HOTKEYS", 380);
     ToggleRow(g, 402, H_HOOK, L"Use the keyboard hook", L"Listens to keys without taking them from the game", g_set.keyboardHook);
+    if (g_adminSeen && !g_elevated) {
+        WCHAR b[300];
+        swprintf(b, 300, L"%s runs as administrator: Windows hides its keys from BD Recorder.", g_adminApp);
+        Txt(g, b, CX, 456, CR - CX, 22, 12.5f, C(COL_RED));
+        Txt(g, L"Fix: General > Run as administrator (one admin prompt; no prompt at Windows start).", CX, 478, CR - CX, 22, 12.5f, C(COL_RED));
+    }
 }
 
 static void PaintReplay(Graphics &g) {
@@ -1014,15 +1236,22 @@ static void PaintGeneral(Graphics &g) {
     WCHAR b[200];
     Section(g, L"FEEDBACK", 58);
     ToggleRow(g, 80, H_SOUNDS, L"Sounds", L"Short sound on start, stop, save", g_set.sounds);
-    ToggleRow(g, 124, H_NOTIFY, L"Notifications", L"Small message from the tray", g_set.notifications);
+    ToggleRow(g, 124, H_NOTIFY, L"Notifications", L"Small card bottom-right, gone in 1 s", g_set.notifications);
     ToggleRow(g, 168, H_DOT, L"REC indicator on screen", L"Tiny red dot; never in the video", g_set.recDot);
     Section(g, L"APP", 222);
     ToggleRow(g, 244, H_STARTUP, L"Start with Windows", L"Waits in the tray", g_set.startWithWindows);
     ToggleRow(g, 288, H_PERFLOG, L"Performance log", L"CPU / GPU / dropped frames to perf.log", g_set.perfLog);
     if (g_set.perfLog) SmallButton(g, H_OPENLOG, IC_CHART, L"Open log", CR - 190, 292, 130, 32);
-    Section(g, L"VERSION", 342);
+    WCHAR asub[200];
+    if (g_set.runAsAdmin && g_elevated) wcscpy_s(asub, L"On: hotkeys also work over admin games / emulators");
+    else if (g_set.runAsAdmin) wcscpy_s(asub, L"On, but the admin prompt was refused: restart BD Recorder");
+    else if (g_adminSeen) swprintf(asub, 200, L"Needed here: %s runs as administrator", g_adminApp);
+    else wcscpy_s(asub, L"Only needed if a game / emulator runs as admin (e.g. BlueStacks)");
+    ToggleRow(g, 332, H_ADMIN, L"Run as administrator", asub, g_set.runAsAdmin);
+    if (g_adminSeen && !g_set.runAsAdmin) FillRR(g, C(COL_RED), CX - 12, 342, 3, 20, 1.5f);
+    Section(g, L"VERSION", 386);
     swprintf(b, 200, L"BD Recorder %s  \x00B7  BD Gaming Suite  \x00B7  by Jamil Hussain (JH Farhan), BDCoder AI", BDREC_VERSION_W);
-    Txt(g, b, CX, 364, CR - CX, 24, 13, C(COL_TEXT));
+    Txt(g, b, CX, 408, CR - CX, 24, 13, C(COL_TEXT));
     const WCHAR *ut = g_updState == 1 ? L"Downloading..." : g_updBehind > 0 ? L"Update now" : L"Check for updates";
     if (g_updChecking) wcscpy_s(b, L"Checking...");
     else if (g_updState == 2) wcscpy_s(b, L"The update could not be downloaded.");
@@ -1030,8 +1259,8 @@ static void PaintGeneral(Graphics &g) {
     else if (g_updFailed) wcscpy_s(b, L"Could not reach GitHub.");
     else if (g_updChecked) wcscpy_s(b, L"You have the newest version.");
     else b[0] = 0;
-    Txt(g, b, CX, 392, 400, 34, 12.5f, C(g_updBehind > 0 ? COL_GREEN : COL_DIM));
-    SmallButton(g, H_UPDATE, IC_DOWNLOAD, ut, CR - 190, 392, 190, 34, g_updBehind > 0);
+    Txt(g, b, CX, 436, 400, 34, 12.5f, C(g_updBehind > 0 ? COL_GREEN : COL_DIM));
+    SmallButton(g, H_UPDATE, IC_DOWNLOAD, ut, CR - 190, 436, 190, 34, g_updBehind > 0);
     Txt(g, L"Settings and logs live in %APPDATA%\\BD Recorder. BD Recorder never changes Windows settings.", CX, 540, CR - CX, 22, 11.5f, C(COL_DIM2));
 }
 
@@ -1173,6 +1402,8 @@ static void SliderDone(int id) {
     } else SettingsChanged();
 }
 
+static void Quit();
+
 static void Click(int id, REAL x) {
     if (id == H_CLOSE) { ShowWindow(g_wnd, SW_HIDE); return; }
     if (id == H_MIN) { ShowWindow(g_wnd, SW_MINIMIZE); return; }
@@ -1272,6 +1503,24 @@ static void Click(int id, REAL x) {
     case H_NOTIFY: g_set.notifications = !g_set.notifications; SaveAll(); Redraw(); return;
     case H_DOT: g_set.recDot = !g_set.recDot; SaveAll(); UpdateDot(); Redraw(); return;
     case H_STARTUP: g_set.startWithWindows = !g_set.startWithWindows; SetStartup(g_set.startWithWindows); SaveAll(); Redraw(); return;
+    case H_ADMIN:
+        if (!g_set.runAsAdmin) {
+            if (g_recording || g_busy) { SetStatus(true, L"Stop the recording first."); return; }
+            g_set.runAsAdmin = true;
+            SaveAll();
+            if (g_elevated) { SetStartup(g_set.startWithWindows); Redraw(); return; }
+            if (RelaunchAsAdmin(L"/elevated /show")) { Quit(); return; }   /* the admin copy takes over */
+            g_set.runAsAdmin = false;
+            SaveAll();
+            SetStatus(true, L"Windows did not allow it (the admin prompt was cancelled).");
+        } else {
+            g_set.runAsAdmin = false;
+            SaveAll();
+            SetStartup(g_set.startWithWindows);
+            if (g_elevated) SetStatus(false, L"BD Recorder stays admin until it is restarted.");
+        }
+        Redraw();
+        return;
     case H_PERFLOG: g_set.perfLog = !g_set.perfLog; SaveAll(); Redraw(); return;
     case H_OPENLOG: {
         WCHAR p[MAX_PATH];
@@ -1442,6 +1691,7 @@ static LRESULT CALLBACK MainProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_HOTKEY: if (wp > 0 && wp < ACT_COUNT) DoAction((int)wp); return 0;
     case WM_HOOKKEY: DoAction((int)wp); return 0;
     case WM_TRAY:
+        if (lp == NIN_BALLOONUSERCLICK && g_adminSeen && !g_set.runAsAdmin) { g_tab = 7; ShowMain(); Redraw(); return 0; }
         if (lp == WM_LBUTTONUP || lp == WM_LBUTTONDBLCLK) ShowMain();
         else if (lp == WM_RBUTTONUP) TrayMenu();
         return 0;
@@ -1465,7 +1715,7 @@ static LRESULT CALLBACK MainProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             double mb = GetFileAttributesExW(g_curFile, GetFileExInfoStandard, &fa) ? (((ULONGLONG)fa.nFileSizeHigh << 32) | fa.nFileSizeLow) / 1048576.0 : 0;
             if (SUCCEEDED(hr)) {
                 SetStatus(false, L"Saved: %s  (%.1f MB)", wcsrchr(g_curFile, L'\\') + 1, mb);
-                Notify(L"Recording saved", wcsrchr(g_curFile, L'\\') + 1);
+                Notify(COL_GREEN, L"Saved", wcsrchr(g_curFile, L'\\') + 1);
             } else {
                 SetStatus(true, L"The recording could not be finished (error 0x%08lX).", (unsigned long)hr);
                 Sound(207);
@@ -1474,7 +1724,7 @@ static LRESULT CALLBACK MainProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             if (SUCCEEDED(hr)) {
                 Sound(203);
                 SetStatus(false, L"Replay saved: %s", wcsrchr(g_lastFile, L'\\') + 1);
-                Notify(L"Replay saved", wcsrchr(g_lastFile, L'\\') + 1);
+                Notify(COL_GREEN, L"Replay saved", wcsrchr(g_lastFile, L'\\') + 1);
             } else {
                 Sound(207);
                 SetStatus(true, hr == E_PENDING ? L"Nothing to save yet: Instant Replay just started." : L"The replay could not be saved.");
@@ -1508,6 +1758,7 @@ static LRESULT CALLBACK MainProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             if (!live) KillTimer(h, TM_UI);
         } else if (wp == TM_PERF) PerfTick();
         else if (wp == TM_MSG) { KillTimer(h, TM_MSG); g_msg[0] = 0; Redraw(); }
+        else if (wp == TM_OSD) { KillTimer(h, TM_OSD); ShowWindow(g_osdWnd, SW_HIDE); }
         else if (wp == TM_UPDATE) { SetTimer(h, TM_UPDATE, 6 * 3600 * 1000, nullptr); CheckForUpdates(); }
         return 0;
     case WM_UPDCHECK:
@@ -1559,8 +1810,35 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int show) {
         }
         return 0;
     }
-    HANDLE mtx = CreateMutexW(nullptr, TRUE, L"BDREC_single_instance");
-    if (GetLastError() == ERROR_ALREADY_EXISTS) {
+    GetModuleFileNameW(nullptr, g_exe, MAX_PATH);
+    SHGetFolderPathW(nullptr, CSIDL_APPDATA, nullptr, 0, g_dataDir);
+    wcscat_s(g_dataDir, L"\\BD Recorder");
+    CreateDirectoryW(g_dataDir, nullptr);
+    swprintf(g_ini, MAX_PATH, L"%s\\settings.ini", g_dataDir);
+    g_elevated = TokenElevated(GetCurrentProcess());
+    bool elevatedRelaunch = cmd && wcsstr(cmd, L"/elevated");
+    {
+        /* "Run as administrator": a normal start hands over to an admin copy (one Windows prompt) */
+        Settings pre;
+        DefaultSettings(&pre);
+        LoadSettings(g_ini, &pre);
+        if (pre.runAsAdmin && !g_elevated && !elevatedRelaunch && !FindWindowW(L"BDRecorderMain", nullptr)) {
+            WCHAR args[64];
+            swprintf(args, 64, L"/elevated%s", cmd && wcsstr(cmd, L"/tray") ? L" /tray" : L"");
+            if (RelaunchAsAdmin(args)) return 0;
+            /* prompt refused: carry on without admin */
+        }
+    }
+    HANDLE mtx = nullptr;
+    for (int i = 0; i < 50; i++) {   /* an admin copy waits until the old copy has closed */
+        mtx = CreateMutexW(nullptr, TRUE, L"BDREC_single_instance");
+        if (GetLastError() != ERROR_ALREADY_EXISTS) break;
+        CloseHandle(mtx);
+        mtx = nullptr;
+        if (!elevatedRelaunch) break;
+        Sleep(200);
+    }
+    if (!mtx) {
         HWND w = FindWindowW(L"BDRecorderMain", nullptr);
         if (w) PostMessageW(w, WM_TRAY, 0, WM_LBUTTONUP);
         return 0;
@@ -1573,11 +1851,6 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int show) {
     GdiplusStartupInput gsi;
     GdiplusStartup(&g_gdip, &gsi, nullptr);
 
-    GetModuleFileNameW(nullptr, g_exe, MAX_PATH);
-    SHGetFolderPathW(nullptr, CSIDL_APPDATA, nullptr, 0, g_dataDir);
-    wcscat_s(g_dataDir, L"\\BD Recorder");
-    CreateDirectoryW(g_dataDir, nullptr);
-    swprintf(g_ini, MAX_PATH, L"%s\\settings.ini", g_dataDir);
     WCHAR logPath[MAX_PATH];
     swprintf(logPath, MAX_PATH, L"%s\\log.txt", g_dataDir);
     {   /* keep the log small: start over when it passes 1 MB */
@@ -1585,12 +1858,13 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int show) {
         if (GetFileAttributesExW(logPath, GetFileExInfoStandard, &fa) && fa.nFileSizeLow > 1024 * 1024) DeleteFileW(logPath);
     }
     LogOpen(logPath, false);
-    LogF("BD Recorder %s start", BDREC_VERSION_STR);
+    LogF("BD Recorder %s start%s", BDREC_VERSION_STR, g_elevated ? " (as administrator)" : "");
 
     bool firstRun = GetFileAttributesW(g_ini) == INVALID_FILE_ATTRIBUTES;
     DefaultSettings(&g_set);
     LoadSettings(g_ini, &g_set);
     g_set.startWithWindows = StartupOn();
+    if (g_set.runAsAdmin && g_elevated && g_set.startWithWindows && RunKeyOn()) SetStartup(true);   /* move to the admin logon task */
     DetectHardware(g_set.monitor, &g_hw, g_gpuName, 128);
     {
         MonitorTarget m;
@@ -1640,9 +1914,15 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int show) {
     g_wnd = CreateWindowExW(WS_EX_APPWINDOW, L"BDRecorderMain", L"BD Recorder", WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX,
                             (wa.left + wa.right - ww) / 2, (wa.top + wa.bottom - wh) / 2, ww, wh, nullptr, nullptr, inst, nullptr);
     NiceFrame(g_wnd);
+    /* as admin, let the normal installer / a second start still talk to this window */
+    ChangeWindowMessageFilterEx(g_wnd, WM_APPQUIT, MSGFLT_ALLOW, nullptr);
+    ChangeWindowMessageFilterEx(g_wnd, WM_TRAY, MSGFLT_ALLOW, nullptr);
     g_dotWnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
                                L"BDRecorderDot", L"", WS_POPUP, 0, 0, 10, 10, nullptr, nullptr, inst, nullptr);
     SetWindowDisplayAffinity(g_dotWnd, 0x11 /* WDA_EXCLUDEFROMCAPTURE, Windows 10 2004+ */);
+    g_osdWnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
+                               L"BDRecorderDot", L"", WS_POPUP, 0, 0, 10, 10, nullptr, nullptr, inst, nullptr);
+    SetWindowDisplayAffinity(g_osdWnd, 0x11);
 
     g_rec = new Recorder();
 
@@ -1656,10 +1936,13 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int show) {
     Shell_NotifyIconW(NIM_ADD, &g_nid);
 
     ApplyHotkeys();
+    g_fgHook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr, ForegroundChanged, 0, 0, WINEVENT_OUTOFCONTEXT);
+    ForegroundChanged(nullptr, 0, GetForegroundWindow(), 0, 0, 0, 0);   /* an admin game may already be in front */
     if (g_set.replayEnabled) EngineSync();
     UpdateTray();
 
     if (cmd && wcsstr(cmd, L"/tray") && !firstRun) show = SW_HIDE;
+    if (cmd && wcsstr(cmd, L"/show")) { show = SW_SHOWNORMAL; g_tab = 7; }
     ShowWindow(g_wnd, show);
     if (show != SW_HIDE) SetTimer(g_wnd, TM_UI, 500, nullptr);
     SetTimer(g_wnd, TM_UPDATE, 5000, nullptr);
@@ -1674,6 +1957,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int show) {
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
+    if (g_fgHook) UnhookWinEvent(g_fgHook);
     if (g_rec->Running()) g_rec->Stop();
     delete g_rec;
     if (g_hookThread) { WaitForSingleObject(g_hookThread, 1000); CloseHandle(g_hookThread); }

@@ -232,7 +232,7 @@ void DefaultSettings(Settings *s) {
     s->keyboardHook = false;
     s->replayEnabled = false; s->replaySeconds = 30;
     wcscpy_s(s->namePattern, L"BD-Rec_{date}_{time}");
-    s->sounds = true; s->notifications = true; s->recDot = false; s->startWithWindows = false; s->perfLog = false;
+    s->sounds = true; s->notifications = true; s->recDot = false; s->startWithWindows = false; s->perfLog = false; s->runAsAdmin = false;
 }
 
 static int Clamp(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
@@ -327,6 +327,7 @@ void LoadSettings(const WCHAR *ini, Settings *s) {
     s->recDot = ReadBool(ini, L"General", L"RecDot", s->recDot);
     s->startWithWindows = ReadBool(ini, L"General", L"StartWithWindows", s->startWithWindows);
     s->perfLog = ReadBool(ini, L"General", L"PerfLog", s->perfLog);
+    s->runAsAdmin = ReadBool(ini, L"General", L"RunAsAdmin", s->runAsAdmin);
     ClampSettings(s);
 }
 
@@ -378,5 +379,6 @@ bool SaveSettings(const WCHAR *ini, const Settings *s) {
     ok &= WI(ini, L"General", L"RecDot", s->recDot);
     ok &= WI(ini, L"General", L"StartWithWindows", s->startWithWindows);
     ok &= WI(ini, L"General", L"PerfLog", s->perfLog);
+    ok &= WI(ini, L"General", L"RunAsAdmin", s->runAsAdmin);
     return ok;
 }

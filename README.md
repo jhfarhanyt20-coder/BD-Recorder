@@ -36,7 +36,17 @@ Every hotkey can be changed to **any key or combination**, including a single
 key such as F2 or F5 (Hotkeys tab: click a box, press the key; Esc cancels,
 Backspace clears). Defaults avoid plain F-keys because BlueStacks / Free Fire
 keymaps often use them. If a game swallows hotkeys, turn on **Use the keyboard
-hook**: it listens to keys without taking them away from the game.
+hook**: it listens to keys without taking them away from the game (it is
+installed again whenever another window comes to the front, so an emulator's
+own hook cannot get ahead of it).
+
+**Games / emulators that run as administrator** (BlueStacks / MSI App Player
+often has "Run as administrator" set): Windows does not let a normal program
+see keys while an admin window is in front, so hotkeys do nothing there.
+BD Recorder notices this and says so. Fix: **General → Run as administrator**
+(one Windows prompt). With "Start with Windows" on, it then starts through a
+Task Scheduler logon task with highest privileges, so there is no prompt at
+every logon. Turning the option off removes the task again.
 
 - **Output:** MP4 (H.264 + AAC 48 kHz stereo). Plays on phones, uploads to
   YouTube / Facebook, opens in any editor (CapCut, Premiere, DaVinci…).
@@ -47,7 +57,8 @@ hook**: it listens to keys without taking them away from the game.
   BlueStacks window, found again by its program each time).
 - **Sound:** PC sound (WASAPI loopback) and/or a microphone, each with its own
   volume. The mic can be muted with a hotkey while recording.
-- **Feedback:** short sounds, tray notifications, optional tiny "REC 00:12"
+- **Feedback:** short sounds, BD Recorder's own small notification card in the
+  bottom-right corner (gone after 1 s; problems stay 3 s), optional tiny "REC 00:12"
   overlay (a separate click-through window, never injected into the game, and
   excluded from the recording itself on Windows 10 2004+). The tray icon turns red.
 - **Performance log** (General): every 2 s, BD Recorder's CPU %, GPU 3D % (the
