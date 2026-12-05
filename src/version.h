@@ -1,6 +1,7 @@
-/* BD Recorder version: the one place to change it. Each release goes up exactly
- * one step in the last number (0.0.1 -> 0.0.2 ...) and the git tag is
- * v<version>. The CI checks that the tag and this file match. */
+/* BD Recorder version: the one place to change it. The git tag is v<version>.
+ * Rule (checked by the release CI): the last number counts 1, 2, 3 ... 100;
+ * after x.y.100 comes x.(y+1).0; after x.100.100 comes (x+1).0.0.
+ * Each release goes up exactly one step. */
 #pragma once
 #define BDREC_VER_MAJOR 0
 #define BDREC_VER_MINOR 0

@@ -39,14 +39,19 @@ jobs:
           if ($h -notmatch "BDREC_VER_MAJOR\s+$($parts[0])\b" -or $h -notmatch "BDREC_VER_MINOR\s+$($parts[1])\b" -or $h -notmatch "BDREC_VER_PATCH\s+$($parts[2])\b") { throw "The numeric version does not match $v" }
           "VERSION=$v" >> $env:GITHUB_ENV
 
+      # Version rule: the last number counts 1, 2, 3 ... up to 100; after x.y.100
+      # comes x.(y+1).0. When the middle number is also at 100, x.100.100 -> (x+1).0.0.
       - name: Versions go up one step at a time
         run: |
+          $now = [version]$env:VERSION
+          if ($now.Minor -gt 100 -or $now.Build -gt 100) { throw "v$now: no number may go above 100" }
           $prev = git tag --list 'v*' | Where-Object { $_ -ne $env:GITHUB_REF_NAME } |
             ForEach-Object { [version]($_.TrimStart('v')) } | Sort-Object | Select-Object -Last 1
-          $now = [version]$env:VERSION
           if ($prev) {
-            $ok = ($now.Major -eq $prev.Major -and $now.Minor -eq $prev.Minor -and $now.Build -eq $prev.Build + 1)
-            if (-not $ok) { throw "v$now must be exactly one step after v$prev (v$($prev.Major).$($prev.Minor).$($prev.Build + 1))" }
+            if ($prev.Build -lt 100) { $next = "$($prev.Major).$($prev.Minor).$($prev.Build + 1)" }
+            elseif ($prev.Minor -lt 100) { $next = "$($prev.Major).$($prev.Minor + 1).0" }
+            else { $next = "$($prev.Major + 1).0.0" }
+            if ("$now" -ne $next) { throw "v$now must be exactly one step after v$prev, that is v$next" }
           }
 
       - name: Unit tests

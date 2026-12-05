@@ -6,8 +6,8 @@ recording starts. Press it again: the MP4 is saved. Pure C++ / Win32 /
 Direct3D 11 / Media Foundation / GDI+: ~500 KB app, ~700 KB installer, no
 runtime, no FFmpeg, no dependencies. Part of the **BD Gaming Suite** (with BD DPI).
 
-**Download:** `BD-Recorder-Setup.exe` from the releases page of
-`jhfarhanyt20-coder/BD-Recorder` (once published).
+**Download:** [latest BD-Recorder-Setup.exe](https://github.com/jhfarhanyt20-coder/BD-Recorder/releases/latest/download/BD-Recorder-Setup.exe)
+· [all releases](https://github.com/jhfarhanyt20-coder/BD-Recorder/releases)
 
 ## Install / uninstall
 
@@ -164,7 +164,9 @@ CPU every second; `mp4_verify file.mp4` checks frames, gaps, keyframes and
 sound; `avsync_flash 20` + `mp4_verify file.mp4 --sync` measures A/V sync.
 
 Releases: push a tag `v<version>` matching `src/version.h`; GitHub Actions runs
-the tests, builds and publishes `BD-Recorder-Setup.exe`.
+the tests, builds and publishes `BD-Recorder-Setup.exe`. Versions go up one
+step at a time: 0.0.1, 0.0.2 … 0.0.100, then 0.1.0, 0.1.1 … 0.1.100, then 0.2.0;
+after x.100.100 comes (x+1).0.0. The CI refuses any other number.
 
 ## License
 
