@@ -477,7 +477,7 @@ void Recorder::AudioLoop() {
                 if (!src[j]) continue;
                 if (j == 1 && clean) {
                     /* the voice chain delays by kLatency: read that much ahead so the voice stays in sync */
-                    src[j]->Read(tmp, produced + VoiceFx::kLatency, n);
+                    src[j]->Read(tmp, produced + voice.Latency(), n);
                     for (int k = 0; k < n; k++) mono[k] = 0.5f * (tmp[k * 2] + tmp[k * 2 + 1]);
                     voice.Process(mono, n);
                     for (int k = 0; k < n; k++) { mix[k * 2] += mono[k] * gain[j]; mix[k * 2 + 1] += mono[k] * gain[j]; }

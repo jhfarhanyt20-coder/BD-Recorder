@@ -121,7 +121,32 @@ int main() {
         CHECK(humDrop > 30 && h3Drop > 20);
     }
 
-    /* 7. CPU cost: 60 s of mic audio */
+    /* 7. AI mode (RNNoise). Its quality cannot be judged with synthetic tones or white noise
+     * (it was trained on real speech): that is measured with tools/verify/voice_eval on real
+     * speech + the user's real mic noise (docs/benchmarks.md). Here: it runs, keeps its
+     * latency, does not clip, and stays cheap. */
+    {
+        static VoiceFx ai;
+        ai.Init(R, VoiceFx::kAi);
+        CHECK(ai.Latency() == 2 * VoiceFx::kAiFrame);
+        static float big2[R * 60];
+        for (int i = 0; i < R * 60; i++) big2[i] = 0.5f * sinf(i * 0.03f) * (fmodf(i / (float)R, 0.4f) < 0.25f) + 0.02f * Noise();
+        LARGE_INTEGER f2, a2, b2;
+        QueryPerformanceFrequency(&f2);
+        QueryPerformanceCounter(&a2);
+        for (int i = 0; i < R * 60; i += 480) ai.Process(big2 + i, 480);
+        QueryPerformanceCounter(&b2);
+        float mx2 = 0;
+        for (int i = 0; i < R * 60; i++) mx2 = fmaxf(mx2, fabsf(big2[i]));
+        CHECK(mx2 <= 0.95f);
+        double ms2 = (b2.QuadPart - a2.QuadPart) * 1000.0 / f2.QuadPart;
+        SYSTEM_INFO si2;
+        GetSystemInfo(&si2);
+        printf("AI CPU: %.0f ms for 60 s = %.3f %% of one core = %.3f %% of the whole CPU\n", ms2, ms2 / 600.0, ms2 / 600.0 / si2.dwNumberOfProcessors);
+        CHECK(ms2 / 600.0 / si2.dwNumberOfProcessors < 1.0);
+    }
+
+    /* 8. CPU cost: 60 s of mic audio */
     static float big[R * 60];
     for (int i = 0; i < R * 60; i++) big[i] = 0.1f * sinf(i * 0.03f) + 0.02f * Noise();
     fx.Init(R, 1);

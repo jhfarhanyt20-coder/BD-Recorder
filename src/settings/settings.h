@@ -47,7 +47,7 @@ struct Settings {
     bool cursor;
     bool sysAudio; int sysVolume;   /* volume 0..200 % */
     bool mic; WCHAR micDevice[256]; int micVolume;   /* micDevice empty = default */
-    bool micClean; int micNoise;    /* voice cleanup on/off; noise reduction 0 low 1 medium 2 high */
+    bool micClean; int micNoise;    /* voice cleanup on/off; noise reduction 0 low 1 medium 2 high 3 AI */
     Hotkey hkRecord, hkReplaySave, hkReplayToggle, hkScreenshot, hkMicMute;
     bool keyboardHook;              /* low-level hook fallback for games that block RegisterHotKey */
     bool replayEnabled; int replaySeconds;

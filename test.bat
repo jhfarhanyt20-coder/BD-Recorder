@@ -17,5 +17,5 @@ cl /nologo /O1 /W3 /std:c++17 /utf-8 /DUNICODE /D_UNICODE /D_CRT_SECURE_NO_WARNI
 build\settings_test.exe || exit /b 1
 cl /nologo /O1 /W3 /std:c++17 /utf-8 /DUNICODE /D_UNICODE /Fobuild\tobj\ tests\replay_test.cpp /Fe:build\replay_test.exe /link /SUBSYSTEM:CONSOLE >nul || exit /b 1
 build\replay_test.exe || exit /b 1
-cl /nologo /O2 /fp:fast /W3 /std:c++17 /utf-8 /Fobuild\tobj\ tests\voice_test.cpp src\audio\voice_fx.cpp /Fe:build\voice_test.exe /link /SUBSYSTEM:CONSOLE >nul || exit /b 1
+cl /nologo /O2 /fp:fast /W3 /std:c++17 /utf-8 /Fobuild\tobj\ tests\voice_test.cpp src\audio\voice_fx.cpp third_party\rnnoise\src\denoise.c third_party\rnnoise\src\rnn.c third_party\rnnoise\src\rnn_data.c third_party\rnnoise\src\pitch.c third_party\rnnoise\src\kiss_fft.c third_party\rnnoise\src\celt_lpc.c /D_USE_MATH_DEFINES /Ithird_party\rnnoise\include /Fe:build\voice_test.exe /link /SUBSYSTEM:CONSOLE >nul || exit /b 1
 build\voice_test.exe

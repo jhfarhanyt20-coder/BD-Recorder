@@ -139,6 +139,25 @@ Voice band (250–500 Hz, loud parts) unchanged (+3 dB both). Synthetic tests: h
 −50.5 dB (60 Hz), both detected correctly. Live pipeline: 50 Hz +2 → −47 dB, quietest parts −70 dB, no
 clipping. CPU 0.16 % of the i5-4570.
 
+## 0.0.8: AI noise reduction (RNNoise)
+
+After 0.0.7 the user (rear USB port, Medium) still heard a little noise *while speaking*: between words the
+recording was −57 … −68 dB, but classic spectral reduction cannot separate noise that sits in the voice's own
+frequencies. Added RNNoise v0.1.1 (Xiph, BSD-3; VLAs → `_alloca` for MSVC) as noise-reduction mode "AI", with a
+gate driven by its voice detector, and flush-to-zero for the audio thread (denormals had doubled its cost).
+
+`voice_eval` — real speech (Windows TTS, 13.6 s, active speech −12 dBFS) + 12 s of the user's raw USB mic noise:
+
+| Mode | Noise between words | Delay vs read-ahead | CPU (i5-4570, whole CPU) |
+|---|---|---|---|
+| none | −22.3 dB | – | – |
+| Medium | −42.6 dB | 1024 / 1024 | 0.20 % |
+| High | −43.6 dB | 1024 / 1024 | 0.19 % |
+| **AI** | **−63.6 dB** | 960 / 960 | **0.53 %** (0.84 % on the heaviest synthetic input) |
+
+Live, the user's mic in AI mode, nobody talking: digital silence; whole recorder 1.28 % CPU with video.
+App size 794 KB. The files mix / medium / high / ai .wav were given to the user to compare by ear.
+
 ## Still to measure (needs the game)
 
 - BlueStacks + Free Fire: 5 min without recording vs 5 min recording – average FPS, 1 % lows, BD Recorder CPU %.

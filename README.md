@@ -65,7 +65,12 @@ every logon. Turning the option off removes the task again.
   (rumble), spectral noise reduction that learns
   the steady background (fan, AC, hiss; Low / Medium / High = about −4 / −16 /
   −28 dB), a gate between words, a compressor that evens out loud and quiet
-  speech, +11 dB make-up and a limiter (never clips). 21 ms delay, compensated,
+  speech, +11 dB make-up and a limiter (never clips).
+  **Noise reduction: Low / Medium / High / AI.** AI (default) is RNNoise v0.1.1
+  (Xiph / Mozilla, BSD licence, built in — see THIRD-PARTY-NOTICES.txt), a small
+  neural network that removes noise even while you talk. On real speech mixed
+  with the developer's noisy USB mic: background between words −22 dB raw →
+  −43 dB (High) → **−64 dB (AI)**, delay compensated, about 0.5–0.8 % CPU. 21 ms delay, compensated,
   so the voice stays in sync. Cost: 0.16 % of an i5-4570 (measured).
 - **Feedback:** short sounds, BD Recorder's own small notification card in the
   bottom-right corner (gone after 1 s; problems stay 3 s), optional tiny "REC 00:12"

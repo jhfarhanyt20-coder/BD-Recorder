@@ -72,6 +72,7 @@ int wmain(int argc, wchar_t **argv) {
         else if (!wcscmp(k, L"-na")) s.sysAudio = false;
         else if (!wcscmp(k, L"-mic")) s.mic = true;
         else if (!wcscmp(k, L"-raw")) s.micClean = false;
+        else if (!wcscmp(k, L"-mn")) { s.micNoise = _wtoi(v); a++; }   /* mic noise reduction 0..3 (3 = AI) */
         else if (!wcscmp(k, L"-selfbeep")) CloseHandle(CreateThread(nullptr, 0, SelfBeep, nullptr, 0, nullptr));
         else if (!wcscmp(k, L"-nc")) s.cursor = false;
         else if (!wcscmp(k, L"-t")) { seconds = _wtoi(v); a++; }
