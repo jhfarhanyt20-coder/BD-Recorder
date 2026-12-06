@@ -27,17 +27,15 @@ rem engine (no exceptions) and window capture (C++/WinRT needs exceptions; nothi
 cl %CF% /c /Fobuild\obj\ %ENGINE% || exit /b 1
 rem voice cleanup runs on every mic sample: optimised for speed (measured 0.13 % CPU on an i5-4570)
 cl %CF:/O1=/O2% /fp:fast /c /Fobuild\obj\voice_fx.obj src\audio\voice_fx.cpp || exit /b 1
-rem RNNoise v0.1.1 (Xiph, BSD-3, third_party\rnnoise): AI noise reduction for the mic
-cl /nologo /O2 /fp:fast /MT /GS- /W1 /D_USE_MATH_DEFINES /Ithird_party\rnnoise\include /c /Fobuild\obj\ third_party\rnnoise\src\denoise.c third_party\rnnoise\src\rnn.c third_party\rnnoise\src\rnn_data.c third_party\rnnoise\src\pitch.c third_party\rnnoise\src\kiss_fft.c third_party\rnnoise\src\celt_lpc.c || exit /b 1
 cl /nologo /O1 /MT /GS- /EHsc /W3 /std:c++20 /utf-8 /DUNICODE /D_UNICODE /c /Fobuild\obj\wgc_capture.obj src\capture\wgc_capture.cpp || exit /b 1
-set OBJS=build\obj\log.obj build\obj\settings.obj build\obj\hwdetect.obj build\obj\dup_capture.obj build\obj\window_list.obj build\obj\gpu_convert.obj build\obj\h264_util.obj build\obj\hw_encoder.obj build\obj\audio_source.obj build\obj\aac_encoder.obj build\obj\voice_fx.obj build\obj\denoise.obj build\obj\rnn.obj build\obj\rnn_data.obj build\obj\pitch.obj build\obj\kiss_fft.obj build\obj\celt_lpc.obj build\obj\mp4_writer.obj build\obj\recorder.obj build\obj\wgc_capture.obj
+set OBJS=build\obj\log.obj build\obj\settings.obj build\obj\hwdetect.obj build\obj\dup_capture.obj build\obj\window_list.obj build\obj\gpu_convert.obj build\obj\h264_util.obj build\obj\hw_encoder.obj build\obj\audio_source.obj build\obj\aac_encoder.obj build\obj\voice_fx.obj build\obj\mp4_writer.obj build\obj\recorder.obj build\obj\wgc_capture.obj
 
 cl %CF% /Fobuild\obj\ src\cli\bdrec_cli.cpp %OBJS% /Fe:build\bdrec-cli.exe /link /SUBSYSTEM:CONSOLE /OPT:REF /OPT:ICF %LIBS% || exit /b 1
 cl /nologo /O1 /MT /W3 /utf-8 /DUNICODE /D_UNICODE /Fobuild\obj\ tools\verify\mp4_verify.cpp /Fe:build\mp4_verify.exe /link /SUBSYSTEM:CONSOLE >nul || exit /b 1
 cl /nologo /O1 /MT /W3 /utf-8 /DUNICODE /D_UNICODE /Fobuild\obj\ tools\verify\avsync_flash.cpp /Fe:build\avsync_flash.exe /link /SUBSYSTEM:WINDOWS >nul || exit /b 1
 cl /nologo /O1 /MT /W3 /utf-8 /DUNICODE /D_UNICODE /Fobuild\obj\ tools\verify\gpu_load.cpp /Fe:build\gpu_load.exe /link /SUBSYSTEM:CONSOLE >nul || exit /b 1
 cl /nologo /O2 /MT /W3 /utf-8 /DUNICODE /D_UNICODE /Fobuild\obj\ tools\verify\spectrum.cpp /Fe:build\spectrum.exe /link /SUBSYSTEM:CONSOLE >nul || exit /b 1
-cl /nologo /O2 /fp:fast /MT /W3 /utf-8 /DUNICODE /D_UNICODE /Fobuild\obj\ tools\verify\voice_offline.cpp build\obj\voice_fx.obj build\obj\denoise.obj build\obj\rnn.obj build\obj\rnn_data.obj build\obj\pitch.obj build\obj\kiss_fft.obj build\obj\celt_lpc.obj /Fe:build\voice_offline.exe /link /SUBSYSTEM:CONSOLE >nul || exit /b 1
+cl /nologo /O2 /fp:fast /MT /W3 /utf-8 /DUNICODE /D_UNICODE /Fobuild\obj\ tools\verify\voice_offline.cpp build\obj\voice_fx.obj /Fe:build\voice_offline.exe /link /SUBSYSTEM:CONSOLE >nul || exit /b 1
 
 if exist src\app\app.cpp (
   rc /nologo /fo build\obj\app.res src\app\app.rc || exit /b 1

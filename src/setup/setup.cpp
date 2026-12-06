@@ -113,8 +113,8 @@ static bool Install() {
     if (!FindResourceW(nullptr, MAKEINTRESOURCEW(100), RT_RCDATA)) { wcscpy_s(g_err, L"Setup package is damaged."); return false; }
     DWORD sz = 0;
     if (!WriteRes(100, g_appExe, &sz)) { wcscpy_s(g_err, L"Could not write BDRecorder.exe (is it running?)"); return false; }
-    swprintf(b, MAX_PATH * 2, L"%s\\THIRD-PARTY-NOTICES.txt", g_dir);   /* RNNoise licence (BSD) */
-    WriteRes(101, b, &sz);
+    swprintf(b, MAX_PATH * 2, L"%s\\THIRD-PARTY-NOTICES.txt", g_dir);   /* left by 0.0.8: no third-party code any more */
+    DeleteFileW(b);
     swprintf(b, MAX_PATH * 2, L"%s\\uninstall.exe", g_dir);
     if (_wcsicmp(b, g_self) != 0) CopyFileW(g_self, b, FALSE);
 

@@ -224,7 +224,7 @@ void DefaultSettings(Settings *s) {
     s->cursor = true;
     s->sysAudio = true; s->sysVolume = 100;
     s->mic = false; s->micVolume = 100;
-    s->micClean = true; s->micNoise = 3;   /* AI (RNNoise): best, ~0.5 % CPU on an i5-4570 */
+    s->micClean = true; s->micNoise = 1;
     s->hkRecord = { MOD_ALT, VK_F9 };
     s->hkReplaySave = { MOD_ALT, VK_F10 };
     s->hkReplayToggle = { MOD_ALT | MOD_SHIFT, VK_F10 };
@@ -252,7 +252,7 @@ void ClampSettings(Settings *s) {
     s->captureMode = Clamp(s->captureMode, 0, 1);
     s->sysVolume = Clamp(s->sysVolume, 0, 200);
     s->micVolume = Clamp(s->micVolume, 0, 200);
-    s->micNoise = Clamp(s->micNoise, 0, 3);   /* 3 = AI (RNNoise) */
+    s->micNoise = Clamp(s->micNoise, 0, 2);   /* an old 3 (AI, 0.0.8) becomes High */
     s->replaySeconds = Clamp(s->replaySeconds, 15, 120);
     if (!s->namePattern[0]) wcscpy_s(s->namePattern, L"BD-Rec_{date}_{time}");
     if (!s->encoder[0]) wcscpy_s(s->encoder, L"auto");

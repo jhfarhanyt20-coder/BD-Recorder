@@ -1,6 +1,5 @@
 #include "voice_fx.h"
 #include <xmmintrin.h>   /* flush-to-zero: tiny "denormal" numbers make the AI several times slower */
-#include "../../third_party/rnnoise/include/rnnoise.h"
 #include <math.h>
 #include <string.h>
 
@@ -29,22 +28,8 @@ void VoiceFx::SetMains(int hz) {
     }
 }
 
-VoiceFx::~VoiceFx() {
-    if (rnn_) rnnoise_destroy(rnn_);
-}
-
 void VoiceFx::Init(int sampleRate, int strength) {
     rate_ = sampleRate;
-    ai_ = strength >= kAi && sampleRate == 48000;   /* RNNoise is made for 48 kHz */
-    if (rnn_) { rnnoise_destroy(rnn_); rnn_ = nullptr; }
-    if (ai_) rnn_ = rnnoise_create(nullptr);
-    ai_ = rnn_ != nullptr;
-    memset(aiIn_, 0, sizeof(aiIn_));
-    memset(aiOut_, 0, sizeof(aiOut_));
-    aiFill_ = 0;
-    aiRead_ = kAiFrame;
-    vad_ = 0;
-    vadGain_ = 1;
     /* 4th-order Butterworth high-pass at 80 Hz = two biquads */
     hp_[0] = HighPass(80.0f, 0.5412f, rate_);
     hp_[1] = HighPass(80.0f, 1.3066f, rate_);
@@ -74,7 +59,6 @@ void VoiceFx::Init(int sampleRate, int strength) {
 }
 
 void VoiceFx::SetStrength(int s) {
-    if (s >= kAi) s = 1;   /* the spectral settings below are only used outside AI mode */
     /* how far noise is pushed down, and how hard it is subtracted */
     if (s <= 0) { floorGain_ = 0.32f; overSub_ = 1.3f; }       /* -10 dB */
     else if (s == 1) { floorGain_ = 0.16f; overSub_ = 1.8f; }  /* -16 dB */
@@ -196,30 +180,14 @@ void VoiceFx::Process(float *x, int n) {
 #endif
         v = Run(hp_[0], v);
         v = Run(hp_[1], v);
-        float o;
-        if (ai_) {
-            /* 2 (AI). RNNoise, 10 ms frames, int16-scaled floats */
-            aiIn_[aiFill_++] = v * 32768.0f;
-            if (aiFill_ == kAiFrame) {
-                vad_ = rnnoise_process_frame(rnn_, aiOut_, aiIn_);
-                aiFill_ = 0;
-                aiRead_ = 0;
-            }
-            o = aiRead_ < kAiFrame ? aiOut_[aiRead_++] / 32768.0f : 0.0f;
-            /* voice-aware gate: open fast when RNNoise hears a voice, close slowly */
-            float target = vad_ > 0.5f ? 1.0f : vad_ > 0.2f ? 0.5f : 0.15f;
-            vadGain_ += (target > vadGain_ ? 0.01f : 0.0004f) * (target - vadGain_);
-            o *= vadGain_;
-        } else {
-            /* 2. STFT noise reduction: one hop in, one hop out */
-            inBuf_[inFill_++] = v;
-            if (inFill_ == kFft) {
-                Frame();
-                memmove(inBuf_, inBuf_ + kHop, sizeof(float) * (kFft - kHop));
-                inFill_ = kFft - kHop;
-            }
-            o = outRead_ < kHop ? outQ_[outRead_++] : 0.0f;
+        /* 2. STFT noise reduction: one hop in, one hop out */
+        inBuf_[inFill_++] = v;
+        if (inFill_ == kFft) {
+            Frame();
+            memmove(inBuf_, inBuf_ + kHop, sizeof(float) * (kFft - kHop));
+            inFill_ = kFft - kHop;
         }
+        float o = outRead_ < kHop ? outQ_[outRead_++] : 0.0f;
         /* 3 + 4. dynamics */
         x[i] = Dynamics(o);
     }

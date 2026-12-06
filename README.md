@@ -66,11 +66,12 @@ every logon. Turning the option off removes the task again.
   the steady background (fan, AC, hiss; Low / Medium / High = about −4 / −16 /
   −28 dB), a gate between words, a compressor that evens out loud and quiet
   speech, +11 dB make-up and a limiter (never clips).
-  **Noise reduction: Low / Medium / High / AI.** AI (default) is RNNoise v0.1.1
-  (Xiph / Mozilla, BSD licence, built in — see THIRD-PARTY-NOTICES.txt), a small
-  neural network that removes noise even while you talk. On real speech mixed
-  with the developer's noisy USB mic: background between words −22 dB raw →
-  −43 dB (High) → **−64 dB (AI)**, delay compensated, about 0.5–0.8 % CPU. 21 ms delay, compensated,
+  **Noise reduction: Low / Medium / High.** Hum (exactly 49.9 Hz on the
+  developer's mic) goes from −25.6 to −74 dB. What software cannot remove is a
+  noisy mic's own hiss *inside* the voice frequencies while you talk: lower
+  Windows' "Microphone Boost", speak closer to the mic, or use a quieter mic.
+  (0.0.8 tried an AI denoiser, RNNoise; on this mic it did not help that and
+  cost CPU, so it was removed in 0.0.9.) 21 ms delay, compensated,
   so the voice stays in sync. Cost: 0.16 % of an i5-4570 (measured).
 - **Feedback:** short sounds, BD Recorder's own small notification card in the
   bottom-right corner (gone after 1 s; problems stay 3 s), optional tiny "REC 00:12"

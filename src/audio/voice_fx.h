@@ -4,16 +4,15 @@
  *   1. high-pass 80 Hz, 4th order - removes rumble, table knocks, what is left of the hum
  *   2. noise reduction        - Low/Medium/High: learns the steady background (fan,
  *                               AC, hiss) per frequency and lowers it; speech passes.
- *                               AI: RNNoise (Xiph, BSD), a small neural network that
- *                               also removes noise WHILE you speak, plus a gate that
- *                               uses its voice detector
+ *                               (0.0.8 tried RNNoise as an "AI" mode: on the user's mic
+ *                               it did not help the noise under the voice and cost CPU,
+ *                               so 0.0.9 removed it.)
  *   3. compressor             - evens out loud and quiet speech
  *   4. boost + limiter        - louder voice that never clips
  * Mono, 48 kHz, streaming with a fixed latency (kLatency samples): feed the input
  * kLatency samples early and the output lines up with the video.
  * Pure code (no Windows APIs): unit-tested in tests\voice_test.cpp. */
 #pragma once
-struct DenoiseState;
 
 class VoiceFx {
 public:
@@ -21,14 +20,10 @@ public:
     static const int kHop = kFft / 2;       /* 50 % overlap */
     static const int kLatency = kFft;       /* samples from input to output */
 
-    static const int kAi = 3;               /* strength value for the AI (RNNoise) mode */
-    static const int kAiFrame = 480;        /* RNNoise works on 10 ms frames at 48 kHz */
-
-    ~VoiceFx();
-    /* strength: 0 = low, 1 = medium, 2 = high, 3 = AI (RNNoise) */
+    /* strength: 0 = low, 1 = medium, 2 = high */
     void Init(int sampleRate, int strength);
-    /* samples from input to output for the current mode: read the mic this much ahead */
-    int Latency() const { return ai_ ? 2 * kAiFrame : kLatency; }
+    /* samples from input to output: read the mic this much ahead */
+    int Latency() const { return kLatency; }
     void SetStrength(int strength);
     /* processes n samples in place */
     void Process(float *x, int n);
@@ -71,12 +66,6 @@ private:
     float noise_[kFft / 2 + 1], power_[kFft / 2 + 1], gain_[kFft / 2 + 1];
     int frames_ = 0;
     float re_[kFft], im_[kFft];
-    /* AI mode */
-    bool ai_ = false;
-    DenoiseState *rnn_ = nullptr;
-    float aiIn_[kAiFrame], aiOut_[kAiFrame];
-    int aiFill_ = 0, aiRead_ = kAiFrame;
-    float vad_ = 0, vadGain_ = 1;
     /* dynamics */
     float env_ = 0, limGain_ = 1;
     float atk_, rel_, limRel_;

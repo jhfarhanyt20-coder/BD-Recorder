@@ -1178,9 +1178,9 @@ static void PaintAudio(Graphics &g) {
         SliderRow(g, 296, H_MICVOL, L"Mic volume (boost)", b, g_set.micVolume / 200.0);
         ToggleRow(g, 340, H_MICCLEAN, L"Clean up my voice", L"Noise reduction + level evener + boost, built in (about 0.1 % CPU)", g_set.micClean);
         if (g_set.micClean) {
-            const WCHAR *nn[] = { L"Low", L"Medium", L"High", L"AI (best)" };
-            Label(g, L"Noise reduction", g_set.micNoise == 3 ? L"AI: also under your voice, ~0.6 % CPU" : L"High = quietest background", 384);
-            Chips(g, 384, H_MICNOISE, nn, 4, g_set.micNoise, 0, CX + 230, 96);
+            const WCHAR *nn[] = { L"Low", L"Medium", L"High" };
+            Label(g, L"Noise reduction", L"High = quietest background", 384);
+            Chips(g, 384, H_MICNOISE, nn, 3, g_set.micNoise, 0, CX + 230, 96);
         }
         WCHAR hk[64];
         FormatHotkey(g_set.hkMicMute, hk, 64);
@@ -1596,7 +1596,7 @@ static void Click(int id, REAL x) {
         Redraw();
         return;
     }
-    if (id >= H_MICNOISE && id < H_MICNOISE + 4) { g_set.micNoise = id - H_MICNOISE; SettingsChanged(); return; }
+    if (id >= H_MICNOISE && id < H_MICNOISE + 3) { g_set.micNoise = id - H_MICNOISE; SettingsChanged(); return; }
     if (id >= H_PRESET && id < H_PRESET + 5) { g_set.preset = id - H_PRESET; SettingsChanged(); return; }
     if (id >= H_RES && id < H_RES + 5) {
         static const int hs[] = { 0, 1080, 900, 720, 540 };

@@ -158,6 +158,15 @@ gate driven by its voice detector, and flush-to-zero for the audio thread (denor
 Live, the user's mic in AI mode, nobody talking: digital silence; whole recorder 1.28 % CPU with video.
 App size 794 KB. The files mix / medium / high / ai .wav were given to the user to compare by ear.
 
+## 0.0.9: AI mode removed again
+
+The user's test with 0.0.8 AI: the noise heard *with* the voice was still there, and CPU was higher. Analysis of
+that recording (`humscan`, 0.05 Hz steps): the hum is exactly 49.90 Hz, −25.6 dB in the raw mic and −74.0 dB in
+the video — removed. What remains is the mic's own broadband hiss inside the voice band (raw mic noise ≈ −22 dB
+RMS, very high), which neither the spectral reduction nor RNNoise can separate from the voice. As agreed with
+the user ("if it does not help and costs CPU, drop it"), RNNoise was removed: app 794 KB → 589 KB, voice chain
+back to 0.17 % CPU. Advice: lower Windows' Microphone Boost, speak closer, or a quieter mic.
+
 ## Still to measure (needs the game)
 
 - BlueStacks + Free Fire: 5 min without recording vs 5 min recording – average FPS, 1 % lows, BD Recorder CPU %.

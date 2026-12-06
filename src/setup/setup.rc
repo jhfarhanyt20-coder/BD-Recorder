@@ -2,7 +2,6 @@
 #include "../version.h"
 1 ICON "../app/res/bdrec.ico"
 100 RCDATA "../../build/BDRecorder.exe"
-101 RCDATA "../../THIRD-PARTY-NOTICES.txt"
 
 VS_VERSION_INFO VERSIONINFO
  FILEVERSION BDREC_VER_MAJOR,BDREC_VER_MINOR,BDREC_VER_PATCH,0

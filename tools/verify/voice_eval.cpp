@@ -1,8 +1,8 @@
 /* voice_eval <speech.wav> <noise.mp4|wav> <outdir>: compares the voice cleanup modes
  * on REAL speech mixed with REAL microphone noise.
- * For Medium, High and AI it prints: delay, noise left between words, noise left
+ * For Medium and High it prints: delay, noise left between words, noise left
  * under the voice (residual after removing the best-matching clean speech, per
- * 10 ms), voice level, CPU; and writes mix.wav / medium.wav / high.wav / ai.wav. */
+ * 10 ms), voice level, CPU; and writes mix.wav / medium.wav / high.wav. */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <mfapi.h>
@@ -102,9 +102,9 @@ int wmain(int argc, wchar_t **argv) {
         }
         printf("%-8s noise between words %6.1f dB | noise under the voice %6.1f dB below the voice\n", "raw mix", Db(eg / ng), Db(ev / er));
     }
-    const int modes[] = { 1, 2, VoiceFx::kAi };
-    const wchar_t *names[] = { L"medium", L"high", L"ai" };
-    for (int m = 0; m < 3; m++) {
+    const int modes[] = { 1, 2 };
+    const wchar_t *names[] = { L"medium", L"high" };
+    for (int m = 0; m < 2; m++) {
         static VoiceFx fx;
         fx.Init(R, modes[m]);
         memcpy(out, mix, n * sizeof(float));
