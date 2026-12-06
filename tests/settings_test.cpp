@@ -133,6 +133,7 @@ static void TestIni() {
     a.hkRecord = { 0, VK_F2 };
     a.hkScreenshot = { MOD_CONTROL, 'P' };
     a.mic = true; a.micVolume = 150;
+    a.micClean = false; a.micNoise = 2;
     a.replayEnabled = true; a.replaySeconds = 60;
     a.runAsAdmin = true;
     wcscpy_s(a.outDir, L"D:\\BD Recorder");
@@ -147,6 +148,7 @@ static void TestIni() {
     CHECK(b.hkScreenshot.mods == MOD_CONTROL && b.hkScreenshot.vk == 'P');
     CHECK(b.mic && b.micVolume == 150 && b.replayEnabled && b.replaySeconds == 60);
     CHECK(b.runAsAdmin);
+    CHECK(!b.micClean && b.micNoise == 2);
     CHECK(wcscmp(b.outDir, L"D:\\BD Recorder") == 0 && wcscmp(b.namePattern, L"{app}_{date}") == 0);
     CHECK(wcscmp(b.logDir, L"D:\\BD Recoder\\logs") == 0);
 

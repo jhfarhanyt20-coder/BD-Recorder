@@ -224,6 +224,7 @@ void DefaultSettings(Settings *s) {
     s->cursor = true;
     s->sysAudio = true; s->sysVolume = 100;
     s->mic = false; s->micVolume = 100;
+    s->micClean = true; s->micNoise = 1;
     s->hkRecord = { MOD_ALT, VK_F9 };
     s->hkReplaySave = { MOD_ALT, VK_F10 };
     s->hkReplayToggle = { MOD_ALT | MOD_SHIFT, VK_F10 };
@@ -251,6 +252,7 @@ void ClampSettings(Settings *s) {
     s->captureMode = Clamp(s->captureMode, 0, 1);
     s->sysVolume = Clamp(s->sysVolume, 0, 200);
     s->micVolume = Clamp(s->micVolume, 0, 200);
+    s->micNoise = Clamp(s->micNoise, 0, 2);
     s->replaySeconds = Clamp(s->replaySeconds, 15, 120);
     if (!s->namePattern[0]) wcscpy_s(s->namePattern, L"BD-Rec_{date}_{time}");
     if (!s->encoder[0]) wcscpy_s(s->encoder, L"auto");
@@ -308,6 +310,8 @@ void LoadSettings(const WCHAR *ini, Settings *s) {
     s->mic = ReadBool(ini, L"Audio", L"Mic", s->mic);
     ReadStr(ini, L"Audio", L"MicDevice", s->micDevice, 256);
     s->micVolume = ReadInt(ini, L"Audio", L"MicVolume", s->micVolume);
+    s->micClean = ReadBool(ini, L"Audio", L"MicClean", s->micClean);
+    s->micNoise = ReadInt(ini, L"Audio", L"MicNoise", s->micNoise);
 
     ReadHotkey(ini, L"Record", &s->hkRecord);
     ReadHotkey(ini, L"ReplaySave", &s->hkReplaySave);
@@ -365,6 +369,8 @@ bool SaveSettings(const WCHAR *ini, const Settings *s) {
     ok &= WI(ini, L"Audio", L"Mic", s->mic);
     ok &= W(ini, L"Audio", L"MicDevice", s->micDevice);
     ok &= WI(ini, L"Audio", L"MicVolume", s->micVolume);
+    ok &= WI(ini, L"Audio", L"MicClean", s->micClean);
+    ok &= WI(ini, L"Audio", L"MicNoise", s->micNoise);
     ok &= WH(ini, L"Record", s->hkRecord);
     ok &= WH(ini, L"ReplaySave", s->hkReplaySave);
     ok &= WH(ini, L"ReplayToggle", s->hkReplayToggle);

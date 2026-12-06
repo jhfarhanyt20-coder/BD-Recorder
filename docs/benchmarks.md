@@ -95,6 +95,19 @@ Medium load (`gpu_load 40 120`): 0 dropped. Logs (`log.txt`, `perf.log`) now go 
 Advice for HD 4600-class PCs: cap the game at the monitor's refresh rate (BlueStacks 90 → 60 FPS on a 60 Hz
 screen); the extra frames are never shown but cost about a third of the GPU.
 
+## 0.0.5: mic voice cleanup
+
+`testsoice_test.cpp` (synthetic) and a live test with the user's USB mic:
+
+| | Result |
+|---|---|
+| Steady noise alone, Low / Medium / High | −2…−4 / −14…−16 / −26…−28 dB |
+| Voice-like signal vs noise between words | 20.6 → 30.8 dB |
+| Loud input | never above 0.93 (no clipping) |
+| Delay | 21.3 ms (compensated: the mic is read 1024 samples ahead) |
+| CPU (60 s of audio processed) | 317 ms → **0.13 % of the whole i5-4570** |
+| User's USB mic, 15 s of room noise only | background −22.6 dB raw → **−41.7 dB** cleaned |
+
 ## Still to measure (needs the game)
 
 - BlueStacks + Free Fire: 5 min without recording vs 5 min recording – average FPS, 1 % lows, BD Recorder CPU %.

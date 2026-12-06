@@ -92,7 +92,7 @@ enum {
     H_RECBTN = 100, H_REPLAYSAVE, H_REPLAYTOGGLE, H_SHOT, H_FOLDER, H_MIC, H_OPENLAST, H_SHOWLAST,
     H_PRESET = 120, H_RES = 130, H_FPS = 140, H_RC = 150, H_BITRATE = 160, H_QP, H_KEYF = 170, H_SPEED = 180, H_ENCODER = 190,
     H_SRC = 200, H_MONITOR = 205, H_WINDOW, H_CURSOR,
-    H_SYS = 220, H_SYSVOL, H_MICON, H_MICDEV, H_MICVOL,
+    H_SYS = 220, H_SYSVOL, H_MICON, H_MICDEV, H_MICVOL, H_MICCLEAN, H_MICNOISE = 230,
     H_HK = 240, H_HOOK = 250,
     H_REPLAYON = 260, H_REPLAYSEC,
     H_OUTDIR = 270, H_OPENDIR, H_PATTERN, H_LOGDIR, H_OPENLOGDIR,
@@ -273,6 +273,8 @@ static bool StartEngine() {
     o.mic = g_set.mic;
     wcscpy_s(o.micDevice, g_set.micDevice);
     o.micVolume = g_set.micVolume;
+    o.micClean = g_set.micClean;
+    o.micNoise = g_set.micNoise;
     o.micMuted = g_micMuted;
     o.replaySeconds = g_set.replayEnabled ? g_set.replaySeconds : 0;
     HRESULT hr = g_rec->Start(o);
@@ -1173,11 +1175,17 @@ static void PaintAudio(Graphics &g) {
         for (int i = 0; i < n; i++) if (!wcscmp(ids[i], g_set.micDevice)) wcscpy_s(b, names[i]);
         ValueBox(g, 252, H_MICDEV, L"Microphone", nullptr, b);
         swprintf(b, 300, L"%d %%", g_set.micVolume);
-        SliderRow(g, 296, H_MICVOL, L"Mic volume", b, g_set.micVolume / 200.0);
+        SliderRow(g, 296, H_MICVOL, L"Mic volume (boost)", b, g_set.micVolume / 200.0);
+        ToggleRow(g, 340, H_MICCLEAN, L"Clean up my voice", L"Noise reduction + level evener + boost, built in (about 0.1 % CPU)", g_set.micClean);
+        if (g_set.micClean) {
+            const WCHAR *nn[] = { L"Low", L"Medium", L"High" };
+            Label(g, L"Noise reduction", L"High = quietest background", 384);
+            Chips(g, 384, H_MICNOISE, nn, 3, g_set.micNoise, 0, CX + 230, 96);
+        }
         WCHAR hk[64];
         FormatHotkey(g_set.hkMicMute, hk, 64);
         swprintf(b, 300, L"%s mutes and unmutes the mic while recording.", hk);
-        Txt(g, b, CX, 344, CR - CX, 22, 12, C(COL_DIM));
+        Txt(g, b, CX, 436, CR - CX, 22, 12, C(COL_DIM));
     }
     Txt(g, L"Sound is AAC 48 kHz stereo 160 kbps. Picture and sound use the same clock, so they stay in sync.", CX, 540, CR - CX, 22, 11.5f, C(COL_DIM2));
 }
@@ -1515,6 +1523,7 @@ static void Click(int id, REAL x) {
     case H_CURSOR: g_set.cursor = !g_set.cursor; SettingsChanged(); return;
     case H_SYS: g_set.sysAudio = !g_set.sysAudio; SettingsChanged(); return;
     case H_MICON: g_set.mic = !g_set.mic; SettingsChanged(); return;
+    case H_MICCLEAN: g_set.micClean = !g_set.micClean; SettingsChanged(); return;
     case H_MICDEV: {
         static WCHAR ids[16][256], names[16][128];
         const WCHAR *items[17];
@@ -1587,6 +1596,7 @@ static void Click(int id, REAL x) {
         Redraw();
         return;
     }
+    if (id >= H_MICNOISE && id < H_MICNOISE + 3) { g_set.micNoise = id - H_MICNOISE; SettingsChanged(); return; }
     if (id >= H_PRESET && id < H_PRESET + 5) { g_set.preset = id - H_PRESET; SettingsChanged(); return; }
     if (id >= H_RES && id < H_RES + 5) {
         static const int hs[] = { 0, 1080, 900, 720, 540 };

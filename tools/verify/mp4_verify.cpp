@@ -61,6 +61,9 @@ static int AudioPass(const wchar_t *path, double *onsets, int maxOnsets) {
     UINT32 rate = MFGetAttributeUINT32(cur.Get(), MF_MT_AUDIO_SAMPLES_PER_SECOND, 48000);
     UINT32 ch = MFGetAttributeUINT32(cur.Get(), MF_MT_AUDIO_NUM_CHANNELS, 2);
     double first = -1, peak = 0, sumSq = 0;
+    static float blk[20000];
+    int nBlk = 0, blkN = 0;
+    double blkSum = 0;
     long long total = 0;
     int n = 0;
     double quietSince = 0, pos = 0;
@@ -102,8 +105,17 @@ static int AudioPass(const wchar_t *path, double *onsets, int maxOnsets) {
                 gN = 0;
             }
         }
+        for (DWORD i = 0; i < frames; i++) {   /* 100 ms level blocks */
+            blkSum += (double)f[i * ch] * f[i * ch];
+            if (++blkN == (int)rate / 10) { if (nBlk < 20000) blk[nBlk++] = (float)sqrt(blkSum / blkN); blkSum = 0; blkN = 0; }
+        }
         b->Unlock();
         total += frames;
+    }
+    if (nBlk > 10) {   /* quietest 10 % of 100 ms blocks = background noise; loudest 10 % = voice / action */
+        for (int i = 1; i < nBlk; i++) { float v = blk[i]; int j = i - 1; while (j >= 0 && blk[j] > v) { blk[j + 1] = blk[j]; j--; } blk[j + 1] = v; }
+        printf("levels: background (quietest 10%%) %.1f dB, loud parts (loudest 10%%) %.1f dB\n",
+               20 * log10(blk[nBlk / 10] + 1e-9), 20 * log10(blk[nBlk * 9 / 10] + 1e-9));
     }
     printf("audio: %.3f s decoded, starts at %.0f ms, peak %.2f, rms %.4f%s\n", (double)total / rate, first * 1000, peak,
            total ? sqrt(sumSq / total) : 0.0, peak < 0.001 ? "  (SILENT)" : "");

@@ -1,0 +1,114 @@
+/* Unit tests + CPU cost for the mic voice cleanup (VoiceFx). */
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include "../src/audio/voice_fx.h"
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+static int g_fail = 0, g_pass = 0;
+#define CHECK(c) do { if (c) g_pass++; else { g_fail++; printf("FAIL %s:%d  %s\n", __FILE__, __LINE__, #c); } } while (0)
+
+static const int R = 48000;
+static float Rms(const float *x, int n) { double s = 0; for (int i = 0; i < n; i++) s += (double)x[i] * x[i]; return (float)sqrt(s / n); }
+static float Db(float a) { return 20 * log10f(a + 1e-12f); }
+static unsigned g_seed = 12345;
+static float Noise() { g_seed = g_seed * 1664525u + 1013904223u; return ((g_seed >> 8) / 16777216.0f) * 2 - 1; }
+
+int main() {
+    static float buf[R * 12];
+    VoiceFx fx;
+
+    /* 1. latency: an impulse comes out kLatency samples later (within a few samples) */
+    fx.Init(R, 0);
+    for (int i = 0; i < R; i++) buf[i] = 0;
+    /* steady low noise first so the noise floor is learned, then a click */
+    for (int i = 0; i < R; i++) buf[i] = 0.001f * Noise();
+    buf[R / 2] = 0.5f;
+    fx.Process(buf, R);
+    int peak = 0;
+    for (int i = R / 2; i < R; i++) if (fabsf(buf[i]) > fabsf(buf[peak])) peak = i;
+    int lat = peak - R / 2;
+    printf("latency: %d samples (%.1f ms), expected %d\n", lat, lat * 1000.0 / R, VoiceFx::kLatency);
+    CHECK(abs(lat - VoiceFx::kLatency) <= 4);
+
+    /* 2. steady noise (fan / hiss) alone, 4 s: pushed down after it has been learned */
+    for (int s = 0; s <= 2; s++) {
+        fx.Init(R, s);
+        for (int i = 0; i < R * 4; i++) buf[i] = 0.02f * Noise();
+        float in = Rms(buf + R * 3, R);
+        fx.Process(buf, R * 4);
+        /* compare the last second; the compressor adds make-up gain, so measure the net change */
+        float out = Rms(buf + R * 3, R);
+        printf("noise alone, strength %d: %.1f dB -> %.1f dB (%.1f dB change)\n", s, Db(in), Db(out), Db(out) - Db(in));
+        CHECK(Db(out) - Db(in) < (s == 0 ? -0.5f : -4.0f));
+    }
+
+    /* 3. voice-like tone (220 Hz + harmonics, syllables) over that noise: the voice stays */
+    fx.Init(R, 1);
+    for (int i = 0; i < R * 6; i++) {
+        float t = (float)i / R, syl = (i > R * 2 && fmodf(t, 0.4f) < 0.25f) ? 1.0f : 0.0f;
+        float v = 0.15f * (sinf(2 * 3.14159f * 220 * t) + 0.5f * sinf(2 * 3.14159f * 440 * t) + 0.3f * sinf(2 * 3.14159f * 660 * t));
+        buf[i] = v * syl + 0.02f * Noise();
+    }
+    static float ref[R * 6];
+    for (int i = 0; i < R * 6; i++) ref[i] = buf[i];
+    fx.Process(buf, R * 6);
+    /* energy in syllables vs gaps after processing (shifted by the latency) */
+    double sv = 0, sg = 0, rv = 0, rg = 0;
+    int nv = 0, ng = 0;
+    for (int i = R * 3; i < R * 6 - VoiceFx::kLatency; i++) {
+        float t = (float)i / R;
+        bool on = fmodf(t, 0.4f) > 0.03f && fmodf(t, 0.4f) < 0.22f, off = fmodf(t, 0.4f) > 0.29f && fmodf(t, 0.4f) < 0.38f;
+        float o = buf[i + VoiceFx::kLatency], r = ref[i];
+        if (on) { sv += o * o; rv += r * r; nv++; }
+        if (off) { sg += o * o; rg += r * r; ng++; }
+    }
+    float snrIn = 10 * log10f((float)(rv / nv) / (float)(rg / ng)), snrOut = 10 * log10f((float)(sv / nv) / (float)(sg / ng));
+    printf("voice vs noise between words: %.1f dB before, %.1f dB after\n", snrIn, snrOut);
+    CHECK(snrOut > snrIn + 6);
+    float voiceOut = sqrtf((float)(sv / nv)), voiceIn = sqrtf((float)(rv / nv));
+    printf("voice level: %.1f dB -> %.1f dB (boost)\n", Db(voiceIn), Db(voiceOut));
+    CHECK(Db(voiceOut) > Db(voiceIn));
+
+    /* 4. very loud input never clips */
+    fx.Init(R, 1);
+    for (int i = 0; i < R * 2; i++) buf[i] = 0.99f * sinf(2 * 3.14159f * 300 * i / R);
+    fx.Process(buf, R * 2);
+    float mx = 0;
+    for (int i = R; i < R * 2; i++) if (fabsf(buf[i]) > mx) mx = fabsf(buf[i]);
+    printf("loud input peak out: %.3f\n", mx);
+    CHECK(mx <= 0.95f);
+
+    /* 5. processing in small pieces = in one go */
+    fx.Init(R, 1);
+    for (int i = 0; i < R * 2; i++) buf[i] = 0.1f * sinf(i * 0.05f) + 0.01f * Noise();
+    static float b2[R * 2];
+    for (int i = 0; i < R * 2; i++) b2[i] = buf[i];
+    fx.Process(buf, R * 2);
+    VoiceFx fx2;
+    fx2.Init(R, 1);
+    for (int i = 0; i < R * 2; i += 480) fx2.Process(b2 + i, 480);
+    float diff = 0;
+    for (int i = 0; i < R * 2; i++) diff = fmaxf(diff, fabsf(buf[i] - b2[i]));
+    CHECK(diff < 1e-5f);
+
+    /* 6. CPU cost: 60 s of mic audio */
+    static float big[R * 60];
+    for (int i = 0; i < R * 60; i++) big[i] = 0.1f * sinf(i * 0.03f) + 0.02f * Noise();
+    fx.Init(R, 1);
+    LARGE_INTEGER f, t0, t1;
+    QueryPerformanceFrequency(&f);
+    QueryPerformanceCounter(&t0);
+    for (int i = 0; i < R * 60; i += 480) fx.Process(big + i, 480);
+    QueryPerformanceCounter(&t1);
+    double ms = (t1.QuadPart - t0.QuadPart) * 1000.0 / f.QuadPart;
+    SYSTEM_INFO si;
+    GetSystemInfo(&si);
+    printf("CPU: %.0f ms for 60 s of audio = %.3f %% of one core = %.3f %% of the whole CPU (%lu threads)\n", ms, ms / 600.0,
+           ms / 600.0 / si.dwNumberOfProcessors, si.dwNumberOfProcessors);
+    CHECK(ms / 600.0 < 2.0);
+
+    printf("%d passed, %d failed\n", g_pass, g_fail);
+    return g_fail ? 1 : 0;
+}

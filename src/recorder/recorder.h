@@ -20,6 +20,7 @@
 #include "../encoder/hw_encoder.h"
 #include "../audio/audio_source.h"
 #include "../audio/aac_encoder.h"
+#include "../audio/voice_fx.h"
 #include "../mux/mp4_writer.h"
 #include "../replay/replay_ring.h"
 
@@ -31,6 +32,7 @@ struct EngineOptions {
     bool cursor;
     bool sysAudio; int sysVolume;
     bool mic; WCHAR micDevice[256]; int micVolume; bool micMuted;
+    bool micClean; int micNoise;   /* voice cleanup (VoiceFx) */
     int replaySeconds;          /* 0 = Instant Replay off */
 };
 

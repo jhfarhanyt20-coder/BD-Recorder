@@ -450,7 +450,10 @@ void Recorder::AudioLoop() {
 
     const int kDelay = kAudioRate * 80 / 1000;   /* mix 80 ms behind "now": every device has delivered by then */
     const int kMax = 4800;
-    static float mix[kMax * 2], tmp[kMax * 2];
+    static float mix[kMax * 2], tmp[kMax * 2], mono[kMax];
+    static VoiceFx voice;
+    const bool clean = mic && opt_.micClean;
+    if (clean) voice.Init(kAudioRate, opt_.micNoise);
     static short pcm[kMax * 2];
     const float sysGain = opt_.sysVolume / 100.0f, micGain = opt_.micVolume / 100.0f;
     LONGLONG produced = 0;
@@ -471,6 +474,14 @@ void Recorder::AudioLoop() {
             float gain[2] = { sysGain, micMuted_ ? 0.0f : micGain };
             for (int j = 0; j < 2; j++) {
                 if (!src[j]) continue;
+                if (j == 1 && clean) {
+                    /* the voice chain delays by kLatency: read that much ahead so the voice stays in sync */
+                    src[j]->Read(tmp, produced + VoiceFx::kLatency, n);
+                    for (int k = 0; k < n; k++) mono[k] = 0.5f * (tmp[k * 2] + tmp[k * 2 + 1]);
+                    voice.Process(mono, n);
+                    for (int k = 0; k < n; k++) { mix[k * 2] += mono[k] * gain[j]; mix[k * 2 + 1] += mono[k] * gain[j]; }
+                    continue;
+                }
                 src[j]->Read(tmp, produced, n);
                 for (int k = 0; k < n * 2; k++) mix[k] += tmp[k] * gain[j];
             }

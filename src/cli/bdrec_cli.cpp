@@ -48,6 +48,7 @@ int wmain(int argc, wchar_t **argv) {
         if (!wcscmp(k, L"--detect")) detect = true;
         else if (!wcscmp(k, L"-na")) s.sysAudio = false;
         else if (!wcscmp(k, L"-mic")) s.mic = true;
+        else if (!wcscmp(k, L"-raw")) s.micClean = false;
         else if (!wcscmp(k, L"-nc")) s.cursor = false;
         else if (!wcscmp(k, L"-t")) { seconds = _wtoi(v); a++; }
         else if (!wcscmp(k, L"-replay")) { replay = _wtoi(v); a++; }
@@ -92,6 +93,7 @@ int wmain(int argc, wchar_t **argv) {
     o.cursor = s.cursor;
     o.sysAudio = s.sysAudio; o.sysVolume = s.sysVolume;
     o.mic = s.mic; o.micVolume = s.micVolume;
+    o.micClean = s.micClean; o.micNoise = s.micNoise;
     o.replaySeconds = replay;
     if (winExe[0]) {
         o.window = FindTargetWindow(winExe, nullptr);
