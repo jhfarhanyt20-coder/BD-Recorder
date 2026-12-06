@@ -36,6 +36,7 @@ struct EngineOptions {
 
 struct RecStats {
     LONG64 ticks, newFrames, repeats, dropped, late;
+    LONG64 skipped;        /* unchanged-screen ticks left out while the encoder was behind */
     LONG64 packets, bytes;
     int queue, maxQueue;
     int outW, outH, fps;

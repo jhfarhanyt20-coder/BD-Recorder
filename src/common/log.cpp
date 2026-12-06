@@ -10,7 +10,9 @@ void LogOpen(const wchar_t *path, bool console) {
     AcquireSRWLockExclusive(&g_logLock);
     g_logConsole = console;
     if (path && *path) {
-        g_logFile = CreateFileW(path, FILE_APPEND_DATA, FILE_SHARE_READ, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        /* shared: another copy of the app (e.g. during an update or an admin restart) can still write */
+        g_logFile = CreateFileW(path, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     }
     ReleaseSRWLockExclusive(&g_logLock);
 }

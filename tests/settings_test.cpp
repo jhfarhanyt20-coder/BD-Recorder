@@ -137,6 +137,7 @@ static void TestIni() {
     a.runAsAdmin = true;
     wcscpy_s(a.outDir, L"D:\\BD Recorder");
     wcscpy_s(a.namePattern, L"{app}_{date}");
+    wcscpy_s(a.logDir, L"D:\\BD Recoder\\logs");
     CHECK(SaveSettings(ini, &a));
     DefaultSettings(&b);
     LoadSettings(ini, &b);
@@ -147,6 +148,7 @@ static void TestIni() {
     CHECK(b.mic && b.micVolume == 150 && b.replayEnabled && b.replaySeconds == 60);
     CHECK(b.runAsAdmin);
     CHECK(wcscmp(b.outDir, L"D:\\BD Recorder") == 0 && wcscmp(b.namePattern, L"{app}_{date}") == 0);
+    CHECK(wcscmp(b.logDir, L"D:\\BD Recoder\\logs") == 0);
 
     /* bad values are clamped or ignored */
     WritePrivateProfileStringW(L"Video", L"FPS", L"9999", ini);

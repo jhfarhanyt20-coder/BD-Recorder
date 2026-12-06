@@ -66,6 +66,35 @@ last image, deeper buffers (encoder queue 48, 12 GPU images).
 The one-second capture loss in the user's file came from a Windows admin prompt (UAC secure desktop), which no
 program may record; the recorder continued by itself.
 
+## 0.0.4: GPU fully busy (gpu_load tool, HD 4600 at 100 %)
+
+The user's five game videos with 0.0.3 had no small hitches any more, but four 3–4 s holes at Free Fire round
+changes, and the game screen sometimes looked stuck after starting a recording. Reproduced with `gpu_load`
+(a pixel-shader load that keeps the HD 4600 at 100 %):
+
+| GPU priority of BD Recorder's work | load FPS loss while recording | recording FPS |
+|---|---|---|
+| 0 | 6.6 % | 21.8 |
+| −2 | 6.9 % | 24.1 |
+| −4 | 7.6 % | 25.6 |
+
+Priority does not help: on Haswell part of Quick Sync runs on the same execution units the game uses, so at
+100 % GPU the encoder slows down whatever the priority. Kept at 0.
+
+Fix: while the encoder is behind, unchanged-screen ticks are not encoded (players keep the last frame):
+
+| 25 s at 100 % GPU | 0.0.3 | 0.0.4 |
+|---|---|---|
+| New images in the file | 36 | **355** |
+| Dropped | 1177 | **10** |
+
+Medium load (`gpu_load 40 120`): 0 dropped. Logs (`log.txt`, `perf.log`) now go to `Logs` in the video folder
+(or a folder chosen in Output), and the log names every stall: "Encoder could not keep up for N ms",
+"Clock thread was held up N ms", "GPU convert took N ms".
+
+Advice for HD 4600-class PCs: cap the game at the monitor's refresh rate (BlueStacks 90 → 60 FPS on a 60 Hz
+screen); the extra frames are never shown but cost about a third of the GPU.
+
 ## Still to measure (needs the game)
 
 - BlueStacks + Free Fire: 5 min without recording vs 5 min recording – average FPS, 1 % lows, BD Recorder CPU %.

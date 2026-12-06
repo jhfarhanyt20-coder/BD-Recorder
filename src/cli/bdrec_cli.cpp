@@ -150,7 +150,7 @@ done:
     wprintf(L"  video     %dx%d @ %d fps, %s, audio %s\n", st.outW, st.outH, st.fps, st.encoder, st.audio ? L"yes" : L"no");
     wprintf(L"  frames    %lld in %.1f s = %.2f fps (expected %d)\n", st.ticks, wall, st.ticks / wall, st.fps);
     wprintf(L"  new/rep   %lld new images, %lld repeats of an unchanged screen\n", st.newFrames, st.repeats);
-    wprintf(L"  dropped   %lld   late ticks %lld   max encoder queue %d\n", st.dropped, st.late, st.maxQueue);
+    wprintf(L"  dropped   %lld   late ticks %lld   max encoder queue %d   unchanged ticks skipped (encoder busy) %lld\n", st.dropped, st.late, st.maxQueue, st.skipped);
     wprintf(L"  CPU       %.2f %% of the whole CPU (Task Manager style), average\n", cpuAll);
     wprintf(L"  timing    worst/slow(>8ms): clock wake %.1f ms/%lld  GPU convert %.1f ms/%lld  encoder hand-off %.1f ms/%lld\n",
             st.maxWakeMs, st.slowWake, st.maxConvMs, st.slowConv, st.maxSubmitMs, st.slowSubmit);

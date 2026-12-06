@@ -321,6 +321,7 @@ void LoadSettings(const WCHAR *ini, Settings *s) {
 
     ReadStr(ini, L"Output", L"Folder", s->outDir, MAX_PATH);
     ReadStr(ini, L"Output", L"Pattern", s->namePattern, 128);
+    ReadStr(ini, L"Output", L"LogFolder", s->logDir, MAX_PATH);
 
     s->sounds = ReadBool(ini, L"General", L"Sounds", s->sounds);
     s->notifications = ReadBool(ini, L"General", L"Notifications", s->notifications);
@@ -374,6 +375,7 @@ bool SaveSettings(const WCHAR *ini, const Settings *s) {
     ok &= WI(ini, L"Replay", L"Seconds", s->replaySeconds);
     ok &= W(ini, L"Output", L"Folder", s->outDir);
     ok &= W(ini, L"Output", L"Pattern", s->namePattern);
+    ok &= W(ini, L"Output", L"LogFolder", s->logDir);
     ok &= WI(ini, L"General", L"Sounds", s->sounds);
     ok &= WI(ini, L"General", L"Notifications", s->notifications);
     ok &= WI(ini, L"General", L"RecDot", s->recDot);

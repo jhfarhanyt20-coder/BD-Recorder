@@ -5,6 +5,6 @@
 #pragma once
 #define BDREC_VER_MAJOR 0
 #define BDREC_VER_MINOR 0
-#define BDREC_VER_PATCH 3
-#define BDREC_VERSION_STR "0.0.3"
-#define BDREC_VERSION_W   L"0.0.3"
+#define BDREC_VER_PATCH 4
+#define BDREC_VERSION_STR "0.0.4"
+#define BDREC_VERSION_W   L"0.0.4"

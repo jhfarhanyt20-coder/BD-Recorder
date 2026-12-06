@@ -61,9 +61,12 @@ every logon. Turning the option off removes the task again.
   bottom-right corner (gone after 1 s; problems stay 3 s), optional tiny "REC 00:12"
   overlay (a separate click-through window, never injected into the game, and
   excluded from the recording itself on Windows 10 2004+). The tray icon turns red.
+- **Logs:** `log.txt` and `perf.log` live in `Logs` inside the video folder (or a
+  folder chosen in Output), never in AppData/Temp, so PC cleaners keep them. Any
+  stall is written down with its time and cause.
 - **Performance log** (General): every 2 s, BD Recorder's CPU %, GPU 3D % (the
   game), GPU video-encode %, BD Recorder's own GPU %, frames, dropped, late, queue
-  → `%APPDATA%\BD Recorder\perf.log`. The Home tab shows the same numbers live.
+  → `perf.log` in the Logs folder. The Home tab shows the same numbers live.
 
 ### Presets: Low / Medium / High / Custom
 
@@ -159,6 +162,12 @@ DDR3, 1366×768 @ 60 Hz, Windows 10 21H2. Full details: `docs/benchmarks.md`.
 - **No hardware encoder** (very old GPU or missing driver): BD Recorder refuses
   to start and tells you to update the graphics driver. A software encoder is
   not used, because it would load the CPU heavily during games.
+- When the game keeps the GPU at 100 %, an integrated GPU's encoder slows down
+  (on Haswell part of Quick Sync shares the game's execution units). BD Recorder
+  then encodes only changed frames, so the video keeps the real movement, but
+  some frames can be missing in those moments. Capping the game at the monitor's
+  refresh rate (e.g. BlueStacks 90 → 60 FPS on a 60 Hz screen) frees about a
+  third of the GPU and avoids it.
 - Desktop capture cannot record more FPS than the monitor shows (60 Hz screen →
   60 FPS max), even if the game runs at 90.
 - Window capture on Windows 10 shows a thin yellow border around the window

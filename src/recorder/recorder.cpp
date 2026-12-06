@@ -5,6 +5,10 @@
 #include <mferror.h>
 #include <stdlib.h>
 
+/* GPU scheduling priority of our work, -7 (lowest) .. 0. Measured on HD 4600 under a 100 % GPU load:
+ * 0, -2 and -4 all cost the game the same ~7 % and none helped the recording, so it stays normal. */
+static const INT kGpuPriority = 0;
+
 static void RingAddRef(void *o) { static_cast<IUnknown *>(o)->AddRef(); }
 static void RingRelease(void *o) { static_cast<IUnknown *>(o)->Release(); }
 
@@ -58,6 +62,16 @@ HRESULT Recorder::Start(const EngineOptions &o) {
     if (FAILED(hr)) { LogF("D3D11 device failed: hr=0x%08lX", (unsigned long)hr); Cleanup(); return hr; }
     ComPtr<ID3D10Multithread> mt;
     if (SUCCEEDED(dev_.As(&mt))) mt->SetMultithreadProtected(TRUE);
+    {   /* our GPU work (copy, scale, colour convert) waits behind the game's: the game is drawn first */
+        ComPtr<IDXGIDevice> dx;
+        if (SUCCEEDED(dev_.As(&dx))) {
+            INT prio = kGpuPriority;
+            WCHAR ev[8];   /* measuring only: BDREC_GPU_PRIORITY=-7..0 */
+            if (GetEnvironmentVariableW(L"BDREC_GPU_PRIORITY", ev, 8)) prio = _wtoi(ev);
+            HRESULT hp = dx->SetGPUThreadPriority(prio);
+            LogF("GPU priority for recording work: %d (%s)", prio, SUCCEEDED(hp) ? "set" : "not supported");
+        }
+    }
     hr = MFCreateDXGIDeviceManager(&mgrToken_, &mgr_);
     if (SUCCEEDED(hr)) hr = mgr_->ResetDevice(dev_.Get(), mgrToken_);
     if (FAILED(hr)) { LogF("DXGI device manager failed: hr=0x%08lX", (unsigned long)hr); Cleanup(); return hr; }
@@ -148,8 +162,8 @@ HRESULT Recorder::Stop() {
     Cleanup();
     RecStats s;
     GetStats(&s);
-    LogF("Engine off: %lld frames (%lld new, %lld repeated), %lld dropped, %lld late ticks",
-         s.ticks, s.newFrames, s.repeats, s.dropped, s.late);
+    LogF("Engine off: %lld frames (%lld new, %lld repeated), %lld dropped, %lld late ticks, %lld unchanged ticks skipped",
+         s.ticks, s.newFrames, s.repeats, s.dropped, s.late, s.skipped);
     LogF("Timing worst/slow(>8ms): clock wake %.1f ms/%lld, GPU convert %.1f ms/%lld, encoder hand-off %.1f ms/%lld",
          s.maxWakeMs, s.slowWake, s.maxConvMs, s.slowConv, s.maxSubmitMs, s.slowSubmit);
     return hr;
@@ -296,7 +310,9 @@ void Recorder::CaptureLoop() {
             QueryPerformanceCounter(&now);
             int s = hr == S_OK ? conv_.Convert(tex, w, h) : conv_.Recompose();
             QueryPerformanceCounter(&t1);
-            Measure(&st_.maxConvMs, &st_.slowConv, (double)(t1.QuadPart - now.QuadPart) * 1000.0 / freq);
+            double convMs = (double)(t1.QuadPart - now.QuadPart) * 1000.0 / freq;
+            Measure(&st_.maxConvMs, &st_.slowConv, convMs);
+            if (convMs > 100) LogF("GPU convert took %.0f ms (the GPU was busy)", convMs);
             if (tex) { tex->Release(); cap_->Done(); }
             lastConv = t1.QuadPart;
             if (s >= 0) Publish(s);
@@ -330,7 +346,7 @@ void Recorder::PaceLoop() {
     HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
     if (!timer) timer = CreateWaitableTimerW(nullptr, FALSE, nullptr);   /* Windows before 10 1803 */
     const LONGLONG fps = fps_, freq = qpcFreq_.QuadPart, start = qpcStart_.QuadPart;
-    LONGLONG i = 0;
+    LONGLONG i = 0, fullSince = -1, stallLog = 0, stallAt = 0;
     HANDLE waits[2] = { stop_, timer };
 
     for (;;) {
@@ -353,9 +369,22 @@ void Recorder::PaceLoop() {
         /* Woke late (the PC stalled): send the missed ticks too, with the same image,
          * so the file keeps a steady 60 FPS clock with no time gaps. */
         LONGLONG shouldBe = (now.QuadPart - start) * fps / freq;
+        if (shouldBe - i > 8)
+            LogF("Clock thread was held up %lld ms at %.1f s (the PC or GPU stalled)", (shouldBe - i) * 1000 / fps, i / (double)fps);
         int sends = 1;
         if (shouldBe > i) sends += (int)(shouldBe - i > 8 ? 8 : shouldBe - i);
         if (shouldBe - i > 8) i = shouldBe - 8;   /* a very long stall: keep only the last few */
+        /* Encoder behind (GPU busy): spend it only on new images. A tick with an unchanged
+         * screen is left out; players simply keep showing the last frame (same picture,
+         * same timing), and the encoder catches up sooner. */
+        if (!fresh && enc_.QueueDepth() >= 8) {
+            AcquireSRWLockExclusive(&statLock_);
+            st_.skipped += sends;
+            ReleaseSRWLockExclusive(&statLock_);
+            i += sends;
+            conv_.Unref(s);
+            continue;
+        }
         for (int k = 0; k < sends; k++) {
             LONGLONG t = i * 10000000 / fps, d = (i + 1) * 10000000 / fps - t;
             LARGE_INTEGER s0, s1;
@@ -369,10 +398,20 @@ void Recorder::PaceLoop() {
             AcquireSRWLockExclusive(&statLock_);
             if (sent) { st_.ticks++; if (fresh && k == 0) st_.newFrames++; else st_.repeats++; }
             else st_.dropped++;
+            if (!sent && fullSince < 0) fullSince = i;
+            if (sent && fullSince >= 0) {
+                LONGLONG ms = (i - fullSince) * 1000 / fps;
+                if (ms >= 100) stallLog = ms, stallAt = fullSince;
+                fullSince = -1;
+            }
             if (k > 0) st_.late++;
             st_.queue = q;
             if (q > st_.maxQueue) st_.maxQueue = q;
             ReleaseSRWLockExclusive(&statLock_);
+            if (stallLog) {
+                LogF("Encoder could not keep up for %lld ms at %.1f s (GPU busy: queue full, frames lost)", stallLog, stallAt / (double)fps);
+                stallLog = 0;
+            }
             i++;
         }
         conv_.Unref(s);

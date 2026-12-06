@@ -52,6 +52,7 @@ struct Settings {
     bool replayEnabled; int replaySeconds;
     WCHAR outDir[MAX_PATH];         /* empty = default (Videos\BD Recorder) */
     WCHAR namePattern[128];
+    WCHAR logDir[MAX_PATH];         /* empty = "Logs" inside the output folder (never in AppData / Temp) */
     bool sounds, notifications, recDot, startWithWindows, perfLog;
     bool runAsAdmin;                /* needed when the game / emulator runs as admin (e.g. BlueStacks) */
 };

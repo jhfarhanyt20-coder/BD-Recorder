@@ -95,7 +95,7 @@ enum {
     H_SYS = 220, H_SYSVOL, H_MICON, H_MICDEV, H_MICVOL,
     H_HK = 240, H_HOOK = 250,
     H_REPLAYON = 260, H_REPLAYSEC,
-    H_OUTDIR = 270, H_OPENDIR, H_PATTERN,
+    H_OUTDIR = 270, H_OPENDIR, H_PATTERN, H_LOGDIR, H_OPENLOGDIR,
     H_SOUNDS = 280, H_NOTIFY, H_DOT, H_STARTUP, H_PERFLOG, H_OPENLOG, H_UPDATE, H_ADMIN,
 };
 
@@ -180,6 +180,27 @@ static void OutDir(WCHAR *dir) {
     wcscat_s(dir, MAX_PATH, L"\\BD Recorder");
 }
 
+/* log.txt and perf.log: "Logs" inside the output folder unless the user picked a folder.
+ * Never AppData or Temp, so PC cleaners do not delete them. */
+static void LogDir(WCHAR *dir) {
+    if (g_set.logDir[0]) wcscpy_s(dir, MAX_PATH, g_set.logDir);
+    else {
+        OutDir(dir);
+        wcscat_s(dir, MAX_PATH, L"\\Logs");
+    }
+}
+
+static void OpenLog() {
+    WCHAR dir[MAX_PATH], path[MAX_PATH];
+    LogDir(dir);
+    SHCreateDirectoryExW(nullptr, dir, nullptr);
+    swprintf(path, MAX_PATH, L"%s\\log.txt", dir);
+    WIN32_FILE_ATTRIBUTE_DATA fa;   /* keep it small: start over past 1 MB */
+    if (GetFileAttributesExW(path, GetFileExInfoStandard, &fa) && fa.nFileSizeLow > 1024 * 1024) DeleteFileW(path);
+    LogClose();
+    LogOpen(path, false);
+}
+
 static void Fmt(WCHAR *out, int cch, double sec) {
     int s = (int)sec;
     if (s >= 3600) swprintf(out, cch, L"%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60);
@@ -258,14 +279,19 @@ static bool StartEngine() {
     if (FAILED(hr)) {
         if (!g_hw.hwEncoder)
             SetStatus(true, L"No hardware video encoder found on this PC (Intel Quick Sync / NVIDIA NVENC / AMD). Update the graphics driver.");
-        else
-            SetStatus(true, L"Could not start the recorder (error 0x%08lX). See log.txt in %s.", (unsigned long)hr, g_dataDir);
+        else {
+            WCHAR ld[MAX_PATH];
+            LogDir(ld);
+            SetStatus(true, L"Could not start the recorder (error 0x%08lX). See log.txt in %s.", (unsigned long)hr, ld);
+        }
         Sound(207);
         return false;
     }
     if (g_set.perfLog) {
         WCHAR p[MAX_PATH];
-        swprintf(p, MAX_PATH, L"%s\\perf.log", g_dataDir);
+        WCHAR ld[MAX_PATH];
+        LogDir(ld);
+        swprintf(p, MAX_PATH, L"%s\\perf.log", ld);
         g_perfLog = _wfopen(p, L"a, ccs=UTF-8");
         if (g_perfLog) {
             SYSTEMTIME t;
@@ -1230,6 +1256,12 @@ static void PaintOutput(Graphics &g) {
     swprintf(b, 400, L"Next file: %s.mp4", name);
     Txt(g, b, CX, 250, CR - CX, 22, 12.5f, C(COL_TEXT));
     Txt(g, L"Replays are named BD-Replay_<date>_<time>.mp4, screenshots BD-Shot_<date>_<time>.png.", CX, 274, CR - CX, 22, 12, C(COL_DIM));
+    Section(g, L"LOGS", 316);
+    WCHAR ld[MAX_PATH];
+    LogDir(ld);
+    ValueBox(g, 338, H_LOGDIR, L"Logs folder", g_set.logDir[0] ? L"Chosen by you" : L"\"Logs\" inside the video folder", ld, IC_FOLDER);
+    SmallButton(g, H_OPENLOGDIR, IC_FOLDER, L"Open logs", CR - 140, 382, 140, 34);
+    Txt(g, L"log.txt and perf.log. Kept out of AppData and Temp, so PC cleaners do not delete them.", CX, 386, 470, 30, 12, C(COL_DIM));
 }
 
 static void PaintGeneral(Graphics &g) {
@@ -1261,7 +1293,7 @@ static void PaintGeneral(Graphics &g) {
     else b[0] = 0;
     Txt(g, b, CX, 436, 400, 34, 12.5f, C(g_updBehind > 0 ? COL_GREEN : COL_DIM));
     SmallButton(g, H_UPDATE, IC_DOWNLOAD, ut, CR - 190, 436, 190, 34, g_updBehind > 0);
-    Txt(g, L"Settings and logs live in %APPDATA%\\BD Recorder. BD Recorder never changes Windows settings.", CX, 540, CR - CX, 22, 11.5f, C(COL_DIM2));
+    Txt(g, L"Settings: %APPDATA%\\BD Recorder. Logs: Output tab. BD Recorder never changes Windows settings.", CX, 540, CR - CX, 22, 11.5f, C(COL_DIM2));
 }
 
 static void PaintMain(Graphics &g) {
@@ -1321,27 +1353,28 @@ static int Menu(const WCHAR **items, int n, int checked) {
     return r - 1;
 }
 
-static void PickFolder() {
+static bool PickFolder(WCHAR *dest, const WCHAR *title) {
     IFileDialog *fd = nullptr;
-    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&fd)))) return;
+    bool ok = false;
+    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&fd)))) return false;
     DWORD o;
     fd->GetOptions(&o);
     fd->SetOptions(o | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM);
-    fd->SetTitle(L"Folder for recordings");
+    fd->SetTitle(title);
     if (SUCCEEDED(fd->Show(g_wnd))) {
         IShellItem *it = nullptr;
         if (SUCCEEDED(fd->GetResult(&it))) {
             PWSTR p = nullptr;
             if (SUCCEEDED(it->GetDisplayName(SIGDN_FILESYSPATH, &p))) {
-                wcsncpy_s(g_set.outDir, p, _TRUNCATE);
+                wcsncpy_s(dest, MAX_PATH, p, _TRUNCATE);
                 CoTaskMemFree(p);
-                SaveAll();
+                ok = true;
             }
             it->Release();
         }
     }
     fd->Release();
-    Redraw();
+    return ok;
 }
 
 static LRESULT CALLBACK EditProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
@@ -1497,7 +1530,21 @@ static void Click(int id, REAL x) {
     }
     case H_HOOK: g_set.keyboardHook = !g_set.keyboardHook; SaveAll(); ApplyHotkeys(); Redraw(); return;
     case H_REPLAYON: ToggleReplay(); return;
-    case H_OUTDIR: PickFolder(); return;
+    case H_OUTDIR:
+        if (PickFolder(g_set.outDir, L"Folder for recordings")) { SaveAll(); OpenLog(); LogF("Output folder: %ls", g_set.outDir); }
+        Redraw();
+        return;
+    case H_LOGDIR:
+        if (PickFolder(g_set.logDir, L"Folder for BD Recorder's logs")) { SaveAll(); OpenLog(); LogF("Log folder: %ls", g_set.logDir); }
+        Redraw();
+        return;
+    case H_OPENLOGDIR: {
+        WCHAR d[MAX_PATH];
+        LogDir(d);
+        SHCreateDirectoryExW(nullptr, d, nullptr);
+        ShellExecuteW(nullptr, L"open", d, nullptr, nullptr, SW_SHOWNORMAL);
+        return;
+    }
     case H_PATTERN: BeginEditPattern(); return;
     case H_SOUNDS: g_set.sounds = !g_set.sounds; SaveAll(); Redraw(); return;
     case H_NOTIFY: g_set.notifications = !g_set.notifications; SaveAll(); Redraw(); return;
@@ -1524,7 +1571,9 @@ static void Click(int id, REAL x) {
     case H_PERFLOG: g_set.perfLog = !g_set.perfLog; SaveAll(); Redraw(); return;
     case H_OPENLOG: {
         WCHAR p[MAX_PATH];
-        swprintf(p, MAX_PATH, L"%s\\perf.log", g_dataDir);
+        WCHAR ld[MAX_PATH];
+        LogDir(ld);
+        swprintf(p, MAX_PATH, L"%s\\perf.log", ld);
         if (GetFileAttributesW(p) == INVALID_FILE_ATTRIBUTES) { SetStatus(false, L"No log yet: it is written while recording."); g_tab = 0; Redraw(); return; }
         ShellExecuteW(nullptr, L"open", p, nullptr, nullptr, SW_SHOWNORMAL);
         return;
@@ -1851,18 +1900,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int show) {
     GdiplusStartupInput gsi;
     GdiplusStartup(&g_gdip, &gsi, nullptr);
 
-    WCHAR logPath[MAX_PATH];
-    swprintf(logPath, MAX_PATH, L"%s\\log.txt", g_dataDir);
-    {   /* keep the log small: start over when it passes 1 MB */
-        WIN32_FILE_ATTRIBUTE_DATA fa;
-        if (GetFileAttributesExW(logPath, GetFileExInfoStandard, &fa) && fa.nFileSizeLow > 1024 * 1024) DeleteFileW(logPath);
-    }
-    LogOpen(logPath, false);
-    LogF("BD Recorder %s start%s", BDREC_VERSION_STR, g_elevated ? " (as administrator)" : "");
-
     bool firstRun = GetFileAttributesW(g_ini) == INVALID_FILE_ATTRIBUTES;
     DefaultSettings(&g_set);
     LoadSettings(g_ini, &g_set);
+    OpenLog();
+    LogF("BD Recorder %s start%s", BDREC_VERSION_STR, g_elevated ? " (as administrator)" : "");
     g_set.startWithWindows = StartupOn();
     if (g_set.runAsAdmin && g_elevated && g_set.startWithWindows && RunKeyOn()) SetStartup(true);   /* move to the admin logon task */
     DetectHardware(g_set.monitor, &g_hw, g_gpuName, 128);
