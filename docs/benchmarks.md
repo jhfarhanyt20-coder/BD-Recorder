@@ -119,6 +119,26 @@ no clipping in the voice; the only 9 clipped samples were BD Recorder's own star
 | Tone played by the recording process itself | not in the file (digital silence) |
 | Beeps from another program | all recorded; A/V sync +12 ms (+1 … +18) |
 
+## 0.0.7: mains hum ("গুম") removed
+
+`spectrum` on the user's raw USB mic, nobody speaking: a 50 Hz hum at **+2 dB** (louder than speech) with odd
+harmonics 150 / 250 / 350 Hz (−22 / −28 / −33 dB) — electrical mains hum — plus broadband hiss −30…−38 dB.
+0.0.6 left 50 Hz at −28 dB and boosted the harmonics during speech. 0.0.7 adds 8 narrow notches (2.9 Hz wide
+at 50 Hz … 5.7 Hz at 400 Hz) on 50 or 60 Hz, detected automatically, and an 80 Hz 4th-order high-pass.
+
+Same 10 s of the user's raw mic, cleaned offline (`voice_offline`, Medium):
+
+| Background band | raw | 0.0.6 | 0.0.7 |
+|---|---|---|---|
+| 20–60 Hz (hum) | +4 dB | −26 dB | **−61 dB** |
+| 120–250 Hz (harmonics) | −20 | −34 | **−53** |
+| 1–2 kHz (hiss) | −30 | −47 | **−52** |
+| 8–16 kHz (hiss) | −38 | −52 | **−57** |
+
+Voice band (250–500 Hz, loud parts) unchanged (+3 dB both). Synthetic tests: hum vs voice −52.8 dB (50 Hz),
+−50.5 dB (60 Hz), both detected correctly. Live pipeline: 50 Hz +2 → −47 dB, quietest parts −70 dB, no
+clipping. CPU 0.16 % of the i5-4570.
+
 ## Still to measure (needs the game)
 
 - BlueStacks + Free Fire: 5 min without recording vs 5 min recording – average FPS, 1 % lows, BD Recorder CPU %.

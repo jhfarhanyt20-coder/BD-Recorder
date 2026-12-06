@@ -60,11 +60,13 @@ every logon. Turning the option off removes the task again.
   itself" (process loopback), so its start / stop / save sounds never end up in
   the video. The mic can be muted with a hotkey while recording.
 - **Clean up my voice** (Audio, on by default when the mic is on): built in, no
-  other software. 90 Hz high-pass (rumble), spectral noise reduction that learns
+  other software. A mains-hum remover (8 narrow notches on 50 or 60 Hz and its
+  harmonics, the frequency found automatically), an 80 Hz 4th-order high-pass
+  (rumble), spectral noise reduction that learns
   the steady background (fan, AC, hiss; Low / Medium / High = about −4 / −16 /
   −28 dB), a gate between words, a compressor that evens out loud and quiet
   speech, +11 dB make-up and a limiter (never clips). 21 ms delay, compensated,
-  so the voice stays in sync. Cost: 0.13 % of an i5-4570 (measured).
+  so the voice stays in sync. Cost: 0.16 % of an i5-4570 (measured).
 - **Feedback:** short sounds, BD Recorder's own small notification card in the
   bottom-right corner (gone after 1 s; problems stay 3 s), optional tiny "REC 00:12"
   overlay (a separate click-through window, never injected into the game, and

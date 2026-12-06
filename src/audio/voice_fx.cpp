@@ -4,17 +4,42 @@
 
 static const float kPi = 3.14159265358979f;
 
+/* RBJ cookbook biquads */
+static VoiceFx::Biquad HighPass(float f, float q, int rate) {
+    float w = 2 * kPi * f / rate, c = cosf(w), a = sinf(w) / (2 * q), a0 = 1 + a;
+    VoiceFx::Biquad b = { (1 + c) / 2 / a0, -(1 + c) / a0, (1 + c) / 2 / a0, -2 * c / a0, (1 - a) / a0, 0, 0 };
+    return b;
+}
+static VoiceFx::Biquad Notch(float f, float q, int rate) {
+    float w = 2 * kPi * f / rate, c = cosf(w), a = sinf(w) / (2 * q), a0 = 1 + a;
+    VoiceFx::Biquad b = { 1 / a0, -2 * c / a0, 1 / a0, -2 * c / a0, (1 - a) / a0, 0, 0 };
+    return b;
+}
+
+void VoiceFx::SetMains(int hz) {
+    mains_ = hz;
+    /* Mains hum sits exactly on hz, 2hz, 3hz...: a few Hz wide is enough and leaves the voice
+     * alone. Slightly wider higher up, where a small mains drift moves the harmonic more
+     * (2.9 Hz at 50 Hz, 6.5 Hz at 500 Hz, 10.5 Hz at 1 kHz). */
+    for (int h = 0; h < kHum; h++) {
+        float f = (float)(hz * (h + 1)), bw = 2.5f + 0.008f * f;
+        notch_[h] = Notch(f, f / bw, rate_);
+    }
+}
+
 void VoiceFx::Init(int sampleRate, int strength) {
     rate_ = sampleRate;
-    /* high-pass 90 Hz, Q 0.707 (RBJ cookbook) */
-    float w = 2 * kPi * 90.0f / rate_, c = cosf(w), a = sinf(w) / (2 * 0.7071f);
-    float a0 = 1 + a;
-    hb0_ = (1 + c) / 2 / a0;
-    hb1_ = -(1 + c) / a0;
-    hb2_ = (1 + c) / 2 / a0;
-    ha1_ = -2 * c / a0;
-    ha2_ = (1 - a) / a0;
-    hz1_ = hz2_ = 0;
+    /* 4th-order Butterworth high-pass at 80 Hz = two biquads */
+    hp_[0] = HighPass(80.0f, 0.5412f, rate_);
+    hp_[1] = HighPass(80.0f, 1.3066f, rate_);
+    SetMains(50);   /* most of the world; switches to 60 Hz by itself when the hum says so */
+    memset(g50_, 0, sizeof(g50_));
+    memset(g60_, 0, sizeof(g60_));
+    for (int h = 0; h < 3; h++) {
+        c50_[h] = 2 * cos(2 * 3.14159265358979 * 50 * (h + 1) / rate_);
+        c60_[h] = 2 * cos(2 * 3.14159265358979 * 60 * (h + 1) / rate_);
+    }
+    detN_ = votes50_ = votes60_ = 0;
     /* sqrt-Hann analysis and synthesis windows: perfect reconstruction at 50 % overlap */
     for (int i = 0; i < kFft; i++) win_[i] = sqrtf(0.5f - 0.5f * cosf(2 * kPi * i / kFft));
     memset(inBuf_, 0, sizeof(inBuf_));
@@ -127,10 +152,32 @@ float VoiceFx::Dynamics(float s) {
 
 void VoiceFx::Process(float *x, int n) {
     for (int i = 0; i < n; i++) {
-        /* 1. high-pass */
-        float v = hb0_ * x[i] + hz1_;
-        hz1_ = hb1_ * x[i] - ha1_ * v + hz2_;
-        hz2_ = hb2_ * x[i] - ha2_ * v;
+        /* 0. which mains frequency hums here? Goertzel on 50/100/150 vs 60/120/180 Hz, 1 s blocks */
+        for (int h = 0; h < 3; h++) {
+            double s5 = x[i] + c50_[h] * g50_[h][0] - g50_[h][1]; g50_[h][1] = g50_[h][0]; g50_[h][0] = s5;
+            double s6 = x[i] + c60_[h] * g60_[h][0] - g60_[h][1]; g60_[h][1] = g60_[h][0]; g60_[h][0] = s6;
+        }
+        if (++detN_ == rate_) {
+            double p5 = 0, p6 = 0;
+            for (int h = 0; h < 3; h++) {
+                p5 += g50_[h][0] * g50_[h][0] + g50_[h][1] * g50_[h][1] - c50_[h] * g50_[h][0] * g50_[h][1];
+                p6 += g60_[h][0] * g60_[h][0] + g60_[h][1] * g60_[h][1] - c60_[h] * g60_[h][0] * g60_[h][1];
+            }
+            memset(g50_, 0, sizeof(g50_));
+            memset(g60_, 0, sizeof(g60_));
+            detN_ = 0;
+            /* two clear seconds in a row before switching */
+            if (p6 > 4 * p5) { votes60_++; votes50_ = 0; } else if (p5 > 4 * p6) { votes50_++; votes60_ = 0; }
+            if (mains_ == 50 && votes60_ >= 2) SetMains(60);
+            if (mains_ == 60 && votes50_ >= 2) SetMains(50);
+        }
+        /* 1. hum notches, then the high-pass */
+        float v = x[i];
+#ifndef VFX_NO_NOTCH   /* measuring only: toolserifyoice_offline built with /DVFX_NO_NOTCH */
+        for (int h = 0; h < kHum; h++) v = Run(notch_[h], v);
+#endif
+        v = Run(hp_[0], v);
+        v = Run(hp_[1], v);
         /* 2. STFT noise reduction: one hop in, one hop out */
         inBuf_[inFill_++] = v;
         if (inFill_ == kFft) {

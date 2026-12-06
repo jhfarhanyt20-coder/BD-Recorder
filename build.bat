@@ -34,6 +34,8 @@ cl %CF% /Fobuild\obj\ src\cli\bdrec_cli.cpp %OBJS% /Fe:build\bdrec-cli.exe /link
 cl /nologo /O1 /MT /W3 /utf-8 /DUNICODE /D_UNICODE /Fobuild\obj\ tools\verify\mp4_verify.cpp /Fe:build\mp4_verify.exe /link /SUBSYSTEM:CONSOLE >nul || exit /b 1
 cl /nologo /O1 /MT /W3 /utf-8 /DUNICODE /D_UNICODE /Fobuild\obj\ tools\verify\avsync_flash.cpp /Fe:build\avsync_flash.exe /link /SUBSYSTEM:WINDOWS >nul || exit /b 1
 cl /nologo /O1 /MT /W3 /utf-8 /DUNICODE /D_UNICODE /Fobuild\obj\ tools\verify\gpu_load.cpp /Fe:build\gpu_load.exe /link /SUBSYSTEM:CONSOLE >nul || exit /b 1
+cl /nologo /O2 /MT /W3 /utf-8 /DUNICODE /D_UNICODE /Fobuild\obj\ tools\verify\spectrum.cpp /Fe:build\spectrum.exe /link /SUBSYSTEM:CONSOLE >nul || exit /b 1
+cl /nologo /O2 /fp:fast /MT /W3 /utf-8 /DUNICODE /D_UNICODE /Fobuild\obj\ tools\verify\voice_offline.cpp build\obj\voice_fx.obj /Fe:build\voice_offline.exe /link /SUBSYSTEM:CONSOLE >nul || exit /b 1
 
 if exist src\app\app.cpp (
   rc /nologo /fo build\obj\app.res src\app\app.rc || exit /b 1

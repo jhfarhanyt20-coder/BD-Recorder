@@ -1,5 +1,7 @@
 /* Microphone voice cleanup, built in (no other software):
- *   1. high-pass 90 Hz        - removes rumble, table knocks, mains hum
+ *   0. hum remover            - 8 very narrow notches on the mains hum (50 or 60 Hz,
+ *                               found automatically) and its harmonics up to 400 / 480 Hz
+ *   1. high-pass 80 Hz, 4th order - removes rumble, table knocks, what is left of the hum
  *   2. noise reduction        - learns the steady background (fan, AC, hiss) per
  *                               frequency and lowers it; speech passes
  *   3. compressor             - evens out loud and quiet speech
@@ -20,16 +22,36 @@ public:
     void SetStrength(int strength);
     /* processes n samples in place */
     void Process(float *x, int n);
+    int Mains() const { return mains_; }   /* hum frequency in use: 50 or 60 */
 
 private:
     void Frame();
     void Fft(float *re, float *im, bool inverse);
     float Dynamics(float s);
+    void SetMains(int hz);
+
+public:
+    struct Biquad { float b0, b1, b2, a1, a2, z1, z2; };
+
+private:
+    static float Run(Biquad &q, float x) {
+        float y = q.b0 * x + q.z1;
+        q.z1 = q.b1 * x - q.a1 * y + q.z2;
+        q.z2 = q.b2 * x - q.a2 * y;
+        return y;
+    }
 
     int rate_ = 48000;
     float floorGain_ = 0.16f, overSub_ = 1.8f;
-    /* high-pass biquad */
-    float hb0_, hb1_, hb2_, ha1_, ha2_, hz1_ = 0, hz2_ = 0;
+    /* hum notches + 4th-order high-pass */
+    static const int kHum = 8;   /* 50..400 Hz: where mains hum is strong; above, noise reduction copes */
+    Biquad notch_[kHum];
+    Biquad hp_[2];
+    int mains_ = 50;
+    /* mains detector: Goertzel power at 50/100/150 vs 60/120/180 Hz over 1 s blocks */
+    double g50_[3][2], g60_[3][2];
+    double c50_[3], c60_[3];   /* Goertzel coefficients, computed once */
+    int detN_ = 0, votes60_ = 0, votes50_ = 0;
     /* STFT */
     float win_[kFft];
     float inBuf_[kFft];        /* last kFft input samples */
