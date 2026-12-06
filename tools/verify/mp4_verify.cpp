@@ -42,6 +42,7 @@ static void SaveBmp(const wchar_t *path, const BYTE *bgra, int w, int h, LONG st
 }
 
 
+static bool g_timeline = false;
 static const DWORD kV = (DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM;
 static const DWORD kA = (DWORD)MF_SOURCE_READER_FIRST_AUDIO_STREAM;
 
@@ -61,6 +62,8 @@ static int AudioPass(const wchar_t *path, double *onsets, int maxOnsets) {
     UINT32 rate = MFGetAttributeUINT32(cur.Get(), MF_MT_AUDIO_SAMPLES_PER_SECOND, 48000);
     UINT32 ch = MFGetAttributeUINT32(cur.Get(), MF_MT_AUDIO_NUM_CHANNELS, 2);
     double first = -1, peak = 0, sumSq = 0;
+    long long clips = 0;
+    double firstClip = 0, lastClip = 0;
     static float blk[20000];
     int nBlk = 0, blkN = 0;
     double blkSum = 0;
@@ -89,6 +92,7 @@ static int AudioPass(const wchar_t *path, double *onsets, int maxOnsets) {
         for (DWORD i = 0; i < frames; i++) {
             float v = fabsf(f[i * ch]);
             if (v > peak) peak = v;
+            if (v >= 0.98f || (ch > 1 && fabsf(f[i * ch + 1]) >= 0.98f)) { if (!clips) firstClip = pos + (double)i / rate; clips++; lastClip = pos + (double)i / rate; }
             sumSq += (double)v * v;
             /* 1 kHz tone detector (Goertzel over 5 ms blocks): ignores other sounds */
             gBuf[gN++] = f[i * ch];
@@ -112,11 +116,22 @@ static int AudioPass(const wchar_t *path, double *onsets, int maxOnsets) {
         b->Unlock();
         total += frames;
     }
+    if (g_timeline && nBlk > 0) {   /* --timeline: level every 0.5 s (max of five 100 ms blocks) */
+        printf("timeline (dB every 0.5 s):");
+        for (int i = 0; i < nBlk; i += 5) {
+            float m = 0;
+            for (int j = i; j < i + 5 && j < nBlk; j++) if (blk[j] > m) m = blk[j];
+            printf("%s %4.0f", (i / 5) % 10 ? "" : "\n ", 20 * log10(m + 1e-9));
+        }
+        printf("\n");
+    }
     if (nBlk > 10) {   /* quietest 10 % of 100 ms blocks = background noise; loudest 10 % = voice / action */
         for (int i = 1; i < nBlk; i++) { float v = blk[i]; int j = i - 1; while (j >= 0 && blk[j] > v) { blk[j + 1] = blk[j]; j--; } blk[j + 1] = v; }
         printf("levels: background (quietest 10%%) %.1f dB, loud parts (loudest 10%%) %.1f dB\n",
                20 * log10(blk[nBlk / 10] + 1e-9), 20 * log10(blk[nBlk * 9 / 10] + 1e-9));
     }
+    if (clips) printf("clipping: %lld samples at full scale, first at %.2f s, last at %.2f s\n", clips, firstClip, lastClip);
+    else printf("clipping: none\n");
     printf("audio: %.3f s decoded, starts at %.0f ms, peak %.2f, rms %.4f%s\n", (double)total / rate, first * 1000, peak,
            total ? sqrt(sumSq / total) : 0.0, peak < 0.001 ? "  (SILENT)" : "");
     return n;
@@ -212,6 +227,7 @@ int wmain(int argc, wchar_t **argv) {
     for (int i = 2; i < argc; i++) {
         if (!wcscmp(argv[i], L"--sync")) sync = true;
         else if (!wcscmp(argv[i], L"--gaps")) gapList = true;
+        else if (!wcscmp(argv[i], L"--timeline")) g_timeline = true;
         else if (!wcscmp(argv[i], L"--at") && i + 1 < argc) atSec = _wtof(argv[++i]);
         else bmp = argv[i];
     }

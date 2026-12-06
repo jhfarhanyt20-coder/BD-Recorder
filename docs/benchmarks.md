@@ -108,6 +108,17 @@ screen); the extra frames are never shown but cost about a third of the GPU.
 | CPU (60 s of audio processed) | 317 ms → **0.13 % of the whole i5-4570** |
 | User's USB mic, 15 s of room noise only | background −22.6 dB raw → **−41.7 dB** cleaned |
 
+## 0.0.6: BD Recorder's own sounds left out
+
+The user's first mic recording with 0.0.5 (22.8 s): 60.00 FPS, 0 dropped, background −42.7 dB, voice −11…−26 dB,
+no clipping in the voice; the only 9 clipped samples were BD Recorder's own start beep at 0.03 s.
+0.0.6 records PC sound with process loopback excluding BD Recorder (Windows 10 2004+):
+
+| Test | Result |
+|---|---|
+| Tone played by the recording process itself | not in the file (digital silence) |
+| Beeps from another program | all recorded; A/V sync +12 ms (+1 … +18) |
+
 ## Still to measure (needs the game)
 
 - BlueStacks + Free Fire: 5 min without recording vs 5 min recording – average FPS, 1 % lows, BD Recorder CPU %.

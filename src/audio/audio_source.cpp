@@ -1,11 +1,108 @@
 #include "audio_source.h"
 #include <ksmedia.h>
 #include <functiondiscoverykeys_devpkey.h>
+#include <audioclientactivationparams.h>
 #include <string.h>
+
+/* Completion handler for ActivateAudioInterfaceAsync (Windows requires it to be agile). */
+class ActivateWait : public IActivateAudioInterfaceCompletionHandler, public IAgileObject {
+public:
+    HANDLE done = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    ~ActivateWait() { if (done) CloseHandle(done); }
+    STDMETHODIMP QueryInterface(REFIID riid, void **pp) override {
+        if (riid == __uuidof(IUnknown) || riid == __uuidof(IActivateAudioInterfaceCompletionHandler))
+            *pp = static_cast<IActivateAudioInterfaceCompletionHandler *>(this);
+        else if (riid == __uuidof(IAgileObject)) *pp = static_cast<IAgileObject *>(this);
+        else { *pp = nullptr; return E_NOINTERFACE; }
+        AddRef();
+        return S_OK;
+    }
+    STDMETHODIMP_(ULONG) AddRef() override { return InterlockedIncrement(&refs_); }
+    STDMETHODIMP_(ULONG) Release() override {
+        LONG r = InterlockedDecrement(&refs_);
+        if (!r) delete this;
+        return r;
+    }
+    STDMETHODIMP ActivateCompleted(IActivateAudioInterfaceAsyncOperation *) override { SetEvent(done); return S_OK; }
+
+private:
+    volatile LONG refs_ = 1;
+};
+
+/* "Every sound on the PC except BD Recorder's own" (Windows 10 2004+): BD Recorder's
+ * start / stop / save sounds stay out of the video. */
+static HRESULT ActivateProcessLoopback(IAudioClient **out) {
+    AUDIOCLIENT_ACTIVATION_PARAMS ap = {};
+    ap.ActivationType = AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK;
+    ap.ProcessLoopbackParams.TargetProcessId = GetCurrentProcessId();
+    ap.ProcessLoopbackParams.ProcessLoopbackMode = PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE;
+    PROPVARIANT pv;
+    PropVariantInit(&pv);
+    pv.vt = VT_BLOB;
+    pv.blob.cbSize = sizeof(ap);
+    pv.blob.pBlobData = (BYTE *)&ap;
+    ActivateWait *w = new ActivateWait();
+    ComPtr<IActivateAudioInterfaceAsyncOperation> op;
+    HRESULT hr = ActivateAudioInterfaceAsync(VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, __uuidof(IAudioClient), &pv, w, &op);
+    if (SUCCEEDED(hr)) {
+        if (WaitForSingleObject(w->done, 3000) != WAIT_OBJECT_0) hr = HRESULT_FROM_WIN32(ERROR_TIMEOUT);
+        else {
+            HRESULT ar = E_FAIL;
+            ComPtr<IUnknown> unk;
+            hr = op->GetActivateResult(&ar, &unk);
+            if (SUCCEEDED(hr)) hr = ar;
+            if (SUCCEEDED(hr)) hr = unk ? unk->QueryInterface(IID_PPV_ARGS(out)) : E_FAIL;
+        }
+    }
+    w->Release();
+    return hr;
+}
+
+static void WantFormat(WAVEFORMATEXTENSIBLE *want) {
+    ZeroMemory(want, sizeof(*want));
+    want->Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
+    want->Format.nChannels = 2;
+    want->Format.nSamplesPerSec = kAudioRate;
+    want->Format.wBitsPerSample = 32;
+    want->Format.nBlockAlign = 8;
+    want->Format.nAvgBytesPerSec = kAudioRate * 8;
+    want->Format.cbSize = sizeof(*want) - sizeof(WAVEFORMATEX);
+    want->Samples.wValidBitsPerSample = 32;
+    want->dwChannelMask = SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT;
+    want->SubFormat = KSDATAFORMAT_SUBTYPE_IEEE_FLOAT;
+}
 
 HRESULT AudioSource::Start(bool loopback, const WCHAR *deviceId, LONGLONG start100ns) {
     Stop();
     start100_ = start100ns;
+    const REFERENCE_TIME buf = 2000000;   /* 200 ms device buffer */
+    WAVEFORMATEXTENSIBLE want;
+    WantFormat(&want);
+    if (loopback && !(deviceId && *deviceId)) {
+        HRESULT hp = ActivateProcessLoopback(&client_);
+        if (SUCCEEDED(hp)) {
+            if (!event_) event_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+            hp = client_->Initialize(AUDCLNT_SHAREMODE_SHARED,
+                                     AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_EVENTCALLBACK |
+                                         AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
+                                     buf, 0, &want.Format, nullptr);
+            if (SUCCEEDED(hp)) hp = client_->SetEventHandle(event_);   /* required by the API; we still read on our own clock */
+            if (SUCCEEDED(hp)) hp = client_->GetService(IID_PPV_ARGS(&capture_));
+            if (SUCCEEDED(hp)) hp = client_->Start();
+            if (SUCCEEDED(hp)) {
+                convert_ = false;
+                writePos_ = -1;
+                excludesSelf_ = true;
+                return S_OK;
+            }
+        }
+        static LONG once = 0;
+        if (InterlockedExchange(&once, 1) == 0)
+            LogF("PC sound: recording BD Recorder's own sounds too (needs Windows 10 2004+; hr=0x%08lX)", (unsigned long)hp);
+        capture_.Reset();
+        client_.Reset();
+    }
+    excludesSelf_ = false;
     ComPtr<IMMDeviceEnumerator> en;
     HR_RET(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&en)));
     ComPtr<IMMDevice> dev;
@@ -15,19 +112,7 @@ HRESULT AudioSource::Start(bool loopback, const WCHAR *deviceId, LONGLONG start1
     HR_RET(dev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, (void **)&client_));
 
     /* ask for float stereo 48 kHz and let Windows convert */
-    WAVEFORMATEXTENSIBLE want = {};
-    want.Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
-    want.Format.nChannels = 2;
-    want.Format.nSamplesPerSec = kAudioRate;
-    want.Format.wBitsPerSample = 32;
-    want.Format.nBlockAlign = 8;
-    want.Format.nAvgBytesPerSec = kAudioRate * 8;
-    want.Format.cbSize = sizeof(want) - sizeof(WAVEFORMATEX);
-    want.Samples.wValidBitsPerSample = 32;
-    want.dwChannelMask = SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT;
-    want.SubFormat = KSDATAFORMAT_SUBTYPE_IEEE_FLOAT;
     DWORD flags = (loopback ? AUDCLNT_STREAMFLAGS_LOOPBACK : 0);
-    const REFERENCE_TIME buf = 2000000;   /* 200 ms device buffer */
     hr = client_->Initialize(AUDCLNT_SHAREMODE_SHARED,
                              flags | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, buf, 0,
                              &want.Format, nullptr);
@@ -60,6 +145,11 @@ void AudioSource::Stop() {
     if (client_) client_->Stop();
     capture_.Reset();
     client_.Reset();
+}
+
+AudioSource::~AudioSource() {
+    Stop();
+    if (event_) CloseHandle(event_);
 }
 
 void AudioSource::Put(const float *s, int frames) {

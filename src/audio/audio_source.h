@@ -12,7 +12,7 @@ static const int kAudioRate = 48000;
 
 class AudioSource {
 public:
-    ~AudioSource() { Stop(); }
+    ~AudioSource();
     /* deviceId null/empty = the default device. start100ns = timeline zero (QPC in 100 ns units). */
     HRESULT Start(bool loopback, const WCHAR *deviceId, LONGLONG start100ns);
     void Stop();
@@ -21,6 +21,8 @@ public:
     /* Timeline frames [pos, pos+n) as stereo floats; silence where nothing was captured. */
     void Read(float *dst, LONGLONG pos, int n);
     bool Running() const { return client_ != nullptr; }
+    /* system sound without BD Recorder's own sounds (process loopback, Windows 10 2004+) */
+    bool ExcludesSelf() const { return excludesSelf_; }
 
 private:
     void Put(const float *stereo, int frames);
@@ -28,6 +30,8 @@ private:
 
     ComPtr<IAudioClient> client_;
     ComPtr<IAudioCaptureClient> capture_;
+    HANDLE event_ = nullptr;
+    bool excludesSelf_ = false;
     LONGLONG start100_ = 0;
     bool convert_ = false;
     int srcRate_ = kAudioRate, srcCh_ = 2, srcBits_ = 32;

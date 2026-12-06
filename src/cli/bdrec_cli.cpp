@@ -15,6 +15,29 @@
 #include <shlobj.h>
 #include <stdio.h>
 #include <conio.h>
+#include <mmsystem.h>
+#include <math.h>
+#pragma comment(lib, "winmm.lib")
+
+/* -selfbeep: a 1 kHz tone from THIS process at 3 s (must not be in the recording) */
+static DWORD WINAPI SelfBeep(void *) {
+    Sleep(3000);
+    static short pcm[48000 / 2];
+    for (int i = 0; i < 24000; i++) pcm[i] = (short)(20000 * sin(2 * 3.14159265 * 1000 * i / 48000.0));
+    WAVEFORMATEX wf = { WAVE_FORMAT_PCM, 1, 48000, 96000, 2, 16, 0 };
+    HWAVEOUT wo;
+    if (waveOutOpen(&wo, WAVE_MAPPER, &wf, 0, 0, CALLBACK_NULL) != MMSYSERR_NOERROR) return 0;
+    WAVEHDR h = {};
+    h.lpData = (LPSTR)pcm;
+    h.dwBufferLength = sizeof(pcm);
+    waveOutPrepareHeader(wo, &h, sizeof(h));
+    waveOutWrite(wo, &h, sizeof(h));
+    Sleep(700);
+    waveOutReset(wo);
+    waveOutUnprepareHeader(wo, &h, sizeof(h));
+    waveOutClose(wo);
+    return 0;
+}
 
 static double FileTimeSec(const FILETIME &f) { return (double)(((ULONGLONG)f.dwHighDateTime << 32) | f.dwLowDateTime) / 1e7; }
 
@@ -49,6 +72,7 @@ int wmain(int argc, wchar_t **argv) {
         else if (!wcscmp(k, L"-na")) s.sysAudio = false;
         else if (!wcscmp(k, L"-mic")) s.mic = true;
         else if (!wcscmp(k, L"-raw")) s.micClean = false;
+        else if (!wcscmp(k, L"-selfbeep")) CloseHandle(CreateThread(nullptr, 0, SelfBeep, nullptr, 0, nullptr));
         else if (!wcscmp(k, L"-nc")) s.cursor = false;
         else if (!wcscmp(k, L"-t")) { seconds = _wtoi(v); a++; }
         else if (!wcscmp(k, L"-replay")) { replay = _wtoi(v); a++; }

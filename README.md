@@ -56,7 +56,9 @@ every logon. Turning the option off removes the task again.
 - **Source:** the whole monitor (pick which one) or one window (for example the
   BlueStacks window, found again by its program each time).
 - **Sound:** PC sound (WASAPI loopback) and/or a microphone, each with its own
-  volume. The mic can be muted with a hotkey while recording.
+  volume. On Windows 10 2004+ the PC sound is "everything except BD Recorder
+  itself" (process loopback), so its start / stop / save sounds never end up in
+  the video. The mic can be muted with a hotkey while recording.
 - **Clean up my voice** (Audio, on by default when the mic is on): built in, no
   other software. 90 Hz high-pass (rumble), spectral noise reduction that learns
   the steady background (fan, AC, hiss; Low / Medium / High = about −4 / −16 /

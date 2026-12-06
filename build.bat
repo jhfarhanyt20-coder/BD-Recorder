@@ -19,7 +19,7 @@ where cl >nul 2>nul || (echo Visual Studio C++ Build Tools not found. & exit /b 
 if not exist build\obj mkdir build\obj
 if not exist dist mkdir dist
 set CF=/nologo /O1 /MT /GS- /GR- /EHs-c- /W3 /std:c++17 /utf-8 /DUNICODE /D_UNICODE /D_CRT_SECURE_NO_WARNINGS /D_HAS_EXCEPTIONS=0
-set LIBS=d3d11.lib dxgi.lib mfplat.lib mfuuid.lib mfreadwrite.lib evr.lib avrt.lib ole32.lib oleaut32.lib user32.lib shell32.lib dwmapi.lib windowsapp.lib wmcodecdspuuid.lib
+set LIBS=d3d11.lib dxgi.lib mfplat.lib mfuuid.lib mfreadwrite.lib evr.lib avrt.lib ole32.lib oleaut32.lib user32.lib shell32.lib dwmapi.lib windowsapp.lib wmcodecdspuuid.lib mmdevapi.lib
 
 set ENGINE=src\common\log.cpp src\settings\settings.cpp src\hwdetect\hwdetect.cpp src\capture\dup_capture.cpp src\capture\window_list.cpp src\gpu_convert\gpu_convert.cpp src\encoder\h264_util.cpp src\encoder\hw_encoder.cpp src\audio\audio_source.cpp src\audio\aac_encoder.cpp src\mux\mp4_writer.cpp src\recorder\recorder.cpp
 

@@ -439,6 +439,7 @@ void Recorder::AudioLoop() {
     AudioSource *sys = opt_.sysAudio ? new AudioSource() : nullptr;
     AudioSource *mic = opt_.mic ? new AudioSource() : nullptr;
     if (sys && FAILED(sys->Start(true, nullptr, start100))) LogF("System sound capture not available right now");
+    else if (sys) LogF("PC sound: %s", sys->ExcludesSelf() ? "everything except BD Recorder's own sounds" : "everything (BD Recorder's sounds included)");
     if (mic && FAILED(mic->Start(false, opt_.micDevice, start100))) LogF("Microphone not available right now");
 
     HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
